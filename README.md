@@ -2,48 +2,50 @@
 
 A Windhawk mod that does the part of PowerToys' **FancyZones** most people
 actually use: drag a window, a translucent overlay shows the layout's zones,
-drop it and the window snaps into the zone under the cursor. It is one DLL
-injected into `explorer.exe` — no extra process, no service, no tray icon,
-nothing to keep running in the background.
+drop it and the window snaps into the zone under the cursor. It is one C++ file
+that Windhawk compiles and runs in a small process of its own — no code inside
+Explorer, no hooks, no service, no tray icon.
 
 ```
-Arrastra · overlay con las zonas · suelta · ventana encajada
+drag · overlay with the zones · drop · window in place
 ```
 
 ## Install
 
-This is not on the Windhawk catalogue. Build it into Windhawk by hand:
+Once it is in the Windhawk catalogue, install it from Windhawk like any other
+mod. Until then:
 
 1. Windhawk → **Create a new mod**.
 2. Paste the whole of `zone-snap.wh.cpp` (metadata, readme and settings blocks
    included — Windhawk reads them).
 3. **Compile**. Adjust the settings that appear and turn the mod on.
-4. Explorer restarts once; after that the change is live.
 
-Requires Windhawk 1.6 or later on Windows 11 x64.
+Windhawk starts a process for the mod; nothing else to restart.
+
+Requires Windhawk 1.7.3 or later on Windows 11 x64.
 
 ### Offline install (no UI)
 
 Windhawk has no CLI for installing mods, but it keeps everything in
 `C:\ProgramData\Windhawk` plus `HKLM\SOFTWARE\Windhawk`. `tools\install-windhawk.ps1`
 reproduces the four things its UI writes (source, DLL, registry key, default
-settings) and restarts Windhawk and Explorer. It needs elevation, so run it
-from an elevated shell or let it prompt:
+settings) and restarts Windhawk. It needs elevation, so run it from an elevated
+shell or let it prompt:
 
 ```powershell
-# compila con el clang de Windhawk y mete el DLL en ProgramData
+# build with Windhawk's clang and put the DLL in ProgramData
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
 Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass',
   '-File',"$PWD\tools\install-windhawk.ps1",'-DllPath',"$PWD\build\local@zone-snap_0.1.0_1.dll"
 
-# y para quitarlo
+# and to remove it
 Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass',
   '-File',"$PWD\tools\uninstall-windhawk.ps1"
 ```
 
 Compiling inside Windhawk is still the normal path: the UI recompiles the mod
-whenever you press **Compile**, and that build replaces the one installed
-this way.
+whenever you press **Compile**, and that build replaces the one installed this
+way.
 
 ## Layouts
 
@@ -63,13 +65,13 @@ Zones are numbered **left to right, top to bottom**; that is the index the
 hotkeys use. Default:
 
 ```
-[2x2] grid:2x2; [DosColumnas] cols:50,50; [Tres] cols:33,34,33
+[2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33
 ```
 
 ## Hotkeys
 
-Enabled by the `hotkeys` setting, registered on Explorer so they act on the
-focused window of any app:
+Enabled by the `hotkeys` setting, registered by the mod's own process so they
+act on the focused window of any app:
 
 - `Ctrl+Alt+1` … `Ctrl+Alt+9` — move the focused window into zone 1…9.
 - `Ctrl+Alt+Left` / `Ctrl+Alt+Right` — previous / next layout. The choice is
@@ -88,9 +90,22 @@ focused window of any app:
 | `hotkeys` | register `Ctrl+Alt+…` |
 | `excludedApps` | process names never snapped, `Taskmgr.exe, devenv.exe` |
 
+Changes apply while the mod runs: the settings callback reloads them and
+re-registers the hotkeys.
+
 The overlay, the drag detection and the placement are evaluated on the monitor
 the cursor is on: the same active layout is applied to every monitor's work
 area.
+
+## Similar mods
+
+- **Tiling Helper** tiles the focused window with hotkeys and its own layouts.
+  Zone Snap is about the drag: the overlay of the zones while you move the
+  window, and the drop decides where it lands; the hotkeys are only a shortcut.
+- **Slick Window Arrangement** snaps a window to screen edges and to the edges
+  of other windows; it has no layouts and no zone overlay.
+- **MultiWM** manages windows continuously and per virtual desktop; Zone Snap
+  only acts on the window being dropped.
 
 ## What it does not do (compared to FancyZones)
 
@@ -103,20 +118,22 @@ area.
   itself maximises mid-drag (top edge) cancels the overlay instead of snapping.
 - Windows Snap is left untouched, so the top-edge maximise and the snap
   layouts flyout still behave the standard way.
+- The window of an app running as administrator is not moved: the mod has the
+  rights of the current user, exactly like FancyZones.
 
 Those are deliberate: each one is a feature of its own and none of them is
-needed to get "drag here, land here" working reliably inside explorer.
+needed to get "drag here, land here" working reliably.
 
 ## Development
 
 ```powershell
-# Compila el mod con MSVC (sin abrir Windhawk) para comprobar sintaxis
+# Compile the mod with MSVC (no Windhawk UI) to check syntax
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\syntax-check.ps1
 
-# Compila y ejecuta la prueba de layouts y geometria de zonas
+# Compile and run the layout and zone geometry test
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-tests.ps1
 
-# Compila el DLL real (clang de Windhawk + windhawk.lib) para instalarlo
+# Build the real DLL (Windhawk's clang + windhawk.lib) to install it
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
 ```
 
@@ -128,11 +145,22 @@ directly, so it exercises the same parser and geometry the mod runs.
 
 ### How it works
 
+- The mod is a *tool mod*: `@include windhawk.exe` plus the launcher snippet
+  from [Windhawk's wiki](https://github.com/ramensoftware/windhawk/wiki/Mods-as-tools:-Running-mods-in-a-dedicated-process),
+  so the code runs in a dedicated process instead of inside Explorer. It hooks
+  nothing.
 - `SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART/MOVESIZEEND, WINEVENT_OUTOFCONTEXT)`
   sees window moves of every process from a single place.
 - A worker thread owns everything: a message-only window (hotkeys, the drag
   timer) and a `WS_EX_LAYERED` overlay window painted with
-  `UpdateLayeredWindow` and 32-bit premultiplied alpha.
+  `UpdateLayeredWindow` and 32-bit premultiplied alpha. `Wh_ModUninit` posts
+  `WM_QUIT` to that thread and waits for it, so the DLL is never unloaded with
+  code still running.
 - On drop, the placement is posted as a message so the shell finishes its own
   move handling first, then `SetWindowPos` puts the window in the zone; a
   maximised window is restored first.
+
+## License
+
+MIT. The tool mod launcher at the end of `zone-snap.wh.cpp` is Windhawk's
+snippet, also MIT.

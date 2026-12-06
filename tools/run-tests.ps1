@@ -1,42 +1,43 @@
-# Compila y ejecuta la prueba de la logica de zonas.
+# Compiles and runs the zone logic test.
 #
-# Uso:  powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-tests.ps1
+# Uses Windhawk's clang, the compiler the mod really runs through, with
+# WH_EDITING so that the Wh_* functions are inline stubs and nothing needs the
+# engine.
+#
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-tests.ps1
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$windhawkInclude = Join-Path $env:ProgramFiles 'Windhawk\Compiler\include'
-$apiHeader = Join-Path $windhawkInclude 'windhawk_api.h'
-$localInclude = Join-Path $PSScriptRoot 'windhawk-include'
+$source = Join-Path $root 'tests\zone-math.test.cpp'
+$compiler = Join-Path $env:ProgramFiles 'Windhawk\Compiler'
+$clang = Join-Path $compiler 'bin\clang++.exe'
 $buildDir = Join-Path $root 'build'
 
-if (-not (Test-Path $apiHeader)) {
-    throw "No encuentro $apiHeader. Este script necesita Windhawk instalado."
-}
+if (-not (Test-Path $clang)) { throw "Cannot find clang at $clang (is Windhawk installed?)" }
 
-New-Item -ItemType Directory -Force -Path $localInclude, $buildDir | Out-Null
-Copy-Item $apiHeader $localInclude -Force
-
-$vcvars = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat" |
-    Select-Object -First 1 -ExpandProperty FullName
-if (-not $vcvars) {
-    throw 'No encuentro vcvars64.bat (Visual Studio Build Tools con C++).'
-}
-
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 $exe = Join-Path $buildDir 'zone-math-test.exe'
-$source = Join-Path $root 'tests\zone-math.test.cpp'
-$bat = Join-Path $buildDir 'run-tests.bat'
+$rsp = Join-Path $buildDir 'tests.rsp'
 
-@"
-@echo off
-call "$vcvars" >nul || exit /b 1
-cl /nologo /std:c++17 /EHsc /W3 /permissive- /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DWH_MOD /DWH_EDITING /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 /I"$localInclude" /Fe:"$exe" "$source" /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib
-if errorlevel 1 exit /b 1
-"$exe"
-exit /b %ERRORLEVEL%
-"@ | Set-Content -Path $bat -Encoding ASCII
+$fwd = { param($p) $p -replace '\\', '/' }
+@(
+    '-x', 'c++', '-std=c++23', '-target', 'x86_64-w64-mingw32',
+    '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
+    '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
+    '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_EDITING',
+    '-DWH_MOD_ID=L\"zone-snap\"', '-DWH_MOD_VERSION=L\"0.1.0\"',
+    "-I`"$(& $fwd (Join-Path $compiler 'include'))`"", '-include', 'windhawk_api.h',
+    '-Wno-pragma-pack', '-Wno-pragma-system-header-outside-header',
+    # -static keeps the test runnable without the compiler's runtime DLLs.
+    '-static', "-o`"$(& $fwd $exe)`"", "`"$(& $fwd $source)`"",
+    '-lshell32', '-luser32', '-lgdi32'
+) | Set-Content -Path $rsp -Encoding ASCII
 
-& cmd /c "`"$bat`""
-$code = $LASTEXITCODE
-Remove-Item $bat -Force
-exit $code
+& $clang "@$rsp"
+$built = $LASTEXITCODE
+Remove-Item $rsp -Force -ErrorAction SilentlyContinue
+if ($built -ne 0) { exit $built }
+
+& $exe
+exit $LASTEXITCODE

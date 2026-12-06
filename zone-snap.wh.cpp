@@ -1,14 +1,20 @@
 // ==WindhawkMod==
 // @id              zone-snap
-// @name            Zone Snap (FancyZones-style zones)
-// @description     Drag a window to a zone and it snaps there, with grid/columns/rows layouts per monitor. No PowerToys needed.
+// @name            Zone Snap
+// @description     Drag a window onto a zone of a configurable layout and it snaps there, FancyZones style.
 // @version         0.1.0
 // @author          Haddy18
-// @github          https://github.com/Haddy18/windhawk-zone-snap
-// @include         explorer.exe
+// @github          https://github.com/Haddy18
+// @license         MIT
+// @include         windhawk.exe
 // @compilerOptions -lgdi32 -luser32
-// @architecture    x86-64
 // ==/WindhawkMod==
+
+// Released under the MIT license.
+//
+// The tool mod launcher at the end of this file is the snippet published in
+// Windhawk's wiki (MIT licensed):
+// https://github.com/ramensoftware/windhawk/wiki/Mods-as-tools:-Running-mods-in-a-dedicated-process
 
 // ==WindhawkModReadme==
 /*
@@ -19,12 +25,13 @@ windows snap into zones when you drop them there.
 
 ## How it works
 
-The mod lives inside `explorer.exe`. It watches the shell's global
-`EVENT_SYSTEM_MOVESIZESTART` / `EVENT_SYSTEM_MOVESIZEEND` events (the same ones
-FancyZones uses), paints a translucent overlay of the active layout with its
-own layered window, and on drop moves the window into the zone under the
-cursor. Nothing runs in the background: when the mod is off, no process, no
-service, no tray icon.
+The mod runs in a process of its own, with no code inside Explorer and no
+hooks: it watches the system's global `EVENT_SYSTEM_MOVESIZESTART` /
+`EVENT_SYSTEM_MOVESIZEEND` events (the same ones FancyZones uses), paints a
+translucent overlay of the active layout with its own layered window, and on
+drop moves the window into the zone under the cursor. Windhawk starts one
+small process for it; there is no service, no tray icon and no extra install,
+and turning the mod off ends it.
 
 ## Layouts
 
@@ -46,17 +53,29 @@ hotkeys use.
 Example:
 
 ```
-[2x2] grid:2x2; [Editor] cols:70,30; [Tres] cols:33,34,33
+[2x2] grid:2x2; [Editor] cols:70,30; [Three] cols:33,34,33
 ```
 
 ## Hotkeys (optional)
 
-Registered on explorer, so they work on the focused window of any app:
+Registered by the mod's own process, so they work on the focused window of
+any app:
 
 - `Ctrl+Alt+1` … `Ctrl+Alt+9`: move the focused window to zone 1…9 of the
   active layout.
 - `Ctrl+Alt+Left` / `Ctrl+Alt+Right`: previous / next layout. The choice is
   remembered.
+
+## Similar mods
+
+- **Tiling Helper** tiles the focused window with hotkeys and its own layouts.
+  Zone Snap is about the drag: the overlay of the zones while you move the
+  window, and the drop decides where it lands. The hotkeys are a shortcut on
+  top of that, not the point.
+- **Slick Window Arrangement** snaps a window to screen edges and to the edges
+  of other windows; it has no layouts and no zone overlay.
+- **MultiWM** manages windows continuously and per virtual desktop; Zone Snap
+  only acts on the window you are dropping.
 
 ## Settings
 
@@ -74,6 +93,9 @@ canvas, no spanning a window across two zones, no per-monitor layout memory
 size when dragged out", no zone numbers drawn on the overlay, and a window is
 never snapped while it is being *resized* (that gesture is ignored).
 
+A window of an app running as administrator is not moved: the mod has the
+rights of the current user, exactly like FancyZones.
+
 Windows Snap is left alone: dragging a window to the top edge still maximises
 it, and if that changes the window size mid-drag the mod cancels its overlay.
 */
@@ -81,7 +103,7 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 
 // ==WindhawkModSettings==
 /*
-- layouts: "[2x2] grid:2x2; [DosColumnas] cols:50,50; [Tres] cols:33,34,33"
+- layouts: "[2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33"
   $name: Layouts
   $description: Layouts separated by ';'. Each one is an optional [name] plus grid:RxC, cols:w1,w2,... or rows:h1,h2,...
 - gap: 8
@@ -849,12 +871,12 @@ DWORD WINAPI WorkerThread(LPVOID) {
         return 1;
     }
 
-    // Deliberately not WINEVENT_SKIPOWNPROCESS: the mod lives in explorer.exe
-    // and Explorer's own windows are the ones the user drags the most. The
-    // overlay and the message window are filtered out in IsSnappable.
+    // WINEVENT_SKIPOWNPROCESS: the mod runs in its own process, so there is
+    // nothing of ours worth snapping. Explorer's windows are another process
+    // and still come through.
     HWINEVENTHOOK hook = SetWinEventHook(
         EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr,
-        WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     if (!hook)
         Wh_Log(L"SetWinEventHook failed: %d", (int)GetLastError());
 
@@ -879,7 +901,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
 // Windhawk entry points
 // ---------------------------------------------------------------------------
 
-BOOL Wh_ModInit() {
+BOOL WhTool_ModInit() {
     Wh_Log(L"Zone Snap %s", WH_MOD_VERSION);
     LoadSettings();
     LoadLayouts();
@@ -893,7 +915,7 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-void Wh_ModUninit() {
+void WhTool_ModUninit() {
     if (g_workerThreadId)
         PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0);
     // The worker owns every window and hook, so it has to be gone before
@@ -905,9 +927,185 @@ void Wh_ModUninit() {
     }
 }
 
-void Wh_ModSettingsChanged() {
+void WhTool_ModSettingsChanged() {
     LoadSettings();
     LoadLayouts();
     if (g_msgWindow)
         PostMessageW(g_msgWindow, kMsgReload, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Tool mod launcher
+//
+// The mod does not hook anything and only uses public APIs, so it must not run
+// inside explorer.exe. This is the snippet from Windhawk's wiki, pasted as is:
+// it starts a dedicated windhawk.exe for the mod, where the WhTool_* callbacks
+// above run.
+//
+// https://github.com/ramensoftware/windhawk/wiki/Mods-as-tools:-Running-mods-in-a-dedicated-process
+// ---------------------------------------------------------------------------
+
+bool g_isToolModProcessLauncher;
+HANDLE g_toolModProcessMutex;
+
+void WINAPI EntryPoint_Hook() {
+    Wh_Log(L">");
+    ExitThread(0);
+}
+
+BOOL Wh_ModInit() {
+    DWORD sessionId;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) &&
+        sessionId == 0) {
+        return FALSE;
+    }
+
+    bool isExcluded = false;
+    bool isToolModProcess = false;
+    bool isCurrentToolModProcess = false;
+    int argc;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLine(), &argc);
+    if (!argv) {
+        Wh_Log(L"CommandLineToArgvW failed");
+        return FALSE;
+    }
+
+    for (int i = 1; i < argc; i++) {
+        if (wcscmp(argv[i], L"-service") == 0 ||
+            wcscmp(argv[i], L"-service-start") == 0 ||
+            wcscmp(argv[i], L"-service-stop") == 0) {
+            isExcluded = true;
+            break;
+        }
+    }
+
+    for (int i = 1; i < argc - 1; i++) {
+        if (wcscmp(argv[i], L"-tool-mod") == 0) {
+            isToolModProcess = true;
+            if (wcscmp(argv[i + 1], WH_MOD_ID) == 0) {
+                isCurrentToolModProcess = true;
+            }
+            break;
+        }
+    }
+
+    LocalFree(argv);
+
+    if (isExcluded) {
+        return FALSE;
+    }
+
+    if (isCurrentToolModProcess) {
+        g_toolModProcessMutex =
+            CreateMutex(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
+        if (!g_toolModProcessMutex) {
+            Wh_Log(L"CreateMutex failed");
+            ExitProcess(1);
+        }
+
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            Wh_Log(L"Tool mod already running (%s)", WH_MOD_ID);
+            ExitProcess(1);
+        }
+
+        if (!WhTool_ModInit()) {
+            ExitProcess(1);
+        }
+
+        IMAGE_DOS_HEADER* dosHeader =
+            (IMAGE_DOS_HEADER*)GetModuleHandle(nullptr);
+        IMAGE_NT_HEADERS* ntHeaders =
+            (IMAGE_NT_HEADERS*)((BYTE*)dosHeader + dosHeader->e_lfanew);
+
+        DWORD entryPointRVA = ntHeaders->OptionalHeader.AddressOfEntryPoint;
+        void* entryPoint = (BYTE*)dosHeader + entryPointRVA;
+
+        Wh_SetFunctionHook(entryPoint, (void*)EntryPoint_Hook, nullptr);
+        return TRUE;
+    }
+
+    if (isToolModProcess) {
+        return FALSE;
+    }
+
+    g_isToolModProcessLauncher = true;
+    return TRUE;
+}
+
+void Wh_ModAfterInit() {
+    if (!g_isToolModProcessLauncher) {
+        return;
+    }
+
+    WCHAR currentProcessPath[MAX_PATH];
+    switch (GetModuleFileName(nullptr, currentProcessPath,
+                              ARRAYSIZE(currentProcessPath))) {
+        case 0:
+        case ARRAYSIZE(currentProcessPath):
+            Wh_Log(L"GetModuleFileName failed");
+            return;
+    }
+
+    WCHAR
+    commandLine[MAX_PATH + 2 +
+                (sizeof(L" -tool-mod \"" WH_MOD_ID "\"") / sizeof(WCHAR)) - 1];
+    swprintf_s(commandLine, L"\"%s\" -tool-mod \"%s\"", currentProcessPath,
+               WH_MOD_ID);
+
+    HMODULE kernelModule = GetModuleHandle(L"kernelbase.dll");
+    if (!kernelModule) {
+        kernelModule = GetModuleHandle(L"kernel32.dll");
+        if (!kernelModule) {
+            Wh_Log(L"No kernelbase.dll/kernel32.dll");
+            return;
+        }
+    }
+
+    using CreateProcessInternalW_t = BOOL(WINAPI*)(
+        HANDLE hUserToken, LPCWSTR lpApplicationName, LPWSTR lpCommandLine,
+        LPSECURITY_ATTRIBUTES lpProcessAttributes,
+        LPSECURITY_ATTRIBUTES lpThreadAttributes, WINBOOL bInheritHandles,
+        DWORD dwCreationFlags, LPVOID lpEnvironment, LPCWSTR lpCurrentDirectory,
+        LPSTARTUPINFOW lpStartupInfo,
+        LPPROCESS_INFORMATION lpProcessInformation,
+        PHANDLE hRestrictedUserToken);
+    CreateProcessInternalW_t pCreateProcessInternalW =
+        (CreateProcessInternalW_t)GetProcAddress(kernelModule,
+                                                 "CreateProcessInternalW");
+    if (!pCreateProcessInternalW) {
+        Wh_Log(L"No CreateProcessInternalW");
+        return;
+    }
+
+    STARTUPINFO si{
+        .cb = sizeof(STARTUPINFO),
+        .dwFlags = STARTF_FORCEOFFFEEDBACK,
+    };
+    PROCESS_INFORMATION pi;
+    if (!pCreateProcessInternalW(nullptr, currentProcessPath, commandLine,
+                                 nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS,
+                                 nullptr, nullptr, &si, &pi, nullptr)) {
+        Wh_Log(L"CreateProcess failed");
+        return;
+    }
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+}
+
+void Wh_ModSettingsChanged() {
+    if (g_isToolModProcessLauncher) {
+        return;
+    }
+
+    WhTool_ModSettingsChanged();
+}
+
+void Wh_ModUninit() {
+    if (g_isToolModProcessLauncher) {
+        return;
+    }
+
+    WhTool_ModUninit();
+    ExitProcess(0);
 }

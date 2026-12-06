@@ -1,7 +1,7 @@
-# Compila el DLL real del mod, con el mismo toolchain y la misma libreria
-# (windhawk.lib) que usa Windhawk al pulsar Compile.
+# Builds the real DLL of the mod, with the same toolchain and the same library
+# (windhawk.lib) that Windhawk uses when Compile is pressed.
 #
-# Uso:  powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
 
 param(
     [string]$OutName = 'local@zone-snap_0.1.0_1.dll'
@@ -15,25 +15,24 @@ $compiler = Join-Path $env:ProgramFiles 'Windhawk\Compiler'
 $clang = Join-Path $compiler 'bin\clang++.exe'
 $engineRoot = Join-Path $env:ProgramFiles 'Windhawk\Engine'
 
-if (-not (Test-Path $clang)) { throw "No encuentro clang en $clang (¿Windhawk instalado?)" }
+if (-not (Test-Path $clang)) { throw "Cannot find clang at $clang (is Windhawk installed?)" }
 
 $engine = Get-ChildItem $engineRoot -Directory -ErrorAction SilentlyContinue |
     Sort-Object Name -Descending | Select-Object -First 1
-if (-not $engine) { throw "No encuentro la carpeta del motor en $engineRoot" }
+if (-not $engine) { throw "Cannot find the engine folder in $engineRoot" }
 $libDir = Join-Path $engine.FullName '64'
-if (-not (Test-Path (Join-Path $libDir 'windhawk.lib'))) { throw "No encuentro windhawk.lib en $libDir" }
+if (-not (Test-Path (Join-Path $libDir 'windhawk.lib'))) { throw "Cannot find windhawk.lib in $libDir" }
 
 $buildDir = Join-Path $root 'build'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 $out = Join-Path $buildDir $OutName
 
-# Mismos flags que compile_flags.txt de Windhawk, sin WH_EDITING (esa define
-# convierte la API en stubs) y con la version/id que el motor espera.
-# Van en un archivo de respuesta porque las comillas de las cadenas anchas
-# (-DWH_MOD_ID=L"...") se pierden al pasar por PowerShell.
+# Same flags as Windhawk's compile_flags.txt, without WH_EDITING (that define
+# turns the API into stubs) and with the version/id the engine expects. They go
+# into a response file because the quotes of the wide strings
+# (-DWH_MOD_ID=L"...") are lost when passing through PowerShell.
 $rsp = Join-Path $buildDir 'clang.rsp'
-# Un archivo de respuesta de clang trata '\' como escape, asi que las rutas van
-# con barras normales.
+# A clang response file treats '\' as an escape, so paths use forward slashes.
 $fwd = { param($p) $p -replace '\\', '/' }
 $includeDir = & $fwd (Join-Path $compiler 'include')
 $libPath = & $fwd $libDir
@@ -52,5 +51,5 @@ $outPath = & $fwd $out
 ) | Set-Content -Path $rsp -Encoding ASCII
 
 & $clang "@$rsp"
-if ($LASTEXITCODE -ne 0) { throw "clang fallo con $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0) { throw "clang failed with $LASTEXITCODE" }
 Write-Host "DLL: $out ($([math]::Round((Get-Item $out).Length / 1KB)) KB)"

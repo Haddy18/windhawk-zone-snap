@@ -1,20 +1,20 @@
-# Instala el mod en Windhawk sin pasar por su interfaz.
+# Installs the mod into Windhawk without going through its UI.
 #
-# Windhawk no tiene CLI para instalar mods, pero guarda todo lo necesario en
-# disco y en el registro; esto escribe exactamente las mismas piezas que
-# escribe su UI al compilar un mod local (ModsSource + DLL + clave HKLM).
+# Windhawk has no CLI for installing mods, but it keeps everything it needs on
+# disk and in the registry; this writes exactly the pieces its UI writes when it
+# compiles a local mod (ModsSource + DLL + HKLM key).
 #
-# Necesita administrador (ProgramData y HKLM). Se lanza elevado con:
+# Needs administrator (ProgramData and HKLM). Launch it elevated with:
 #
 #   Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','...\install-windhawk.ps1','-DllPath','...'
 #
-# Para desinstalar: tools\uninstall-windhawk.ps1
+# To uninstall: tools\uninstall-windhawk.ps1
 
 param(
     [Parameter(Mandatory = $true)][string]$DllPath,
     [string]$ModId = 'zone-snap',
     [string]$Version = '0.1.0',
-    [string]$Include = 'explorer.exe'
+    [string]$Include = 'windhawk.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,38 +30,38 @@ function Assert-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Este script necesita administrador (Windhawk vive en ProgramData y HKLM).'
+        throw 'This script needs administrator (Windhawk lives in ProgramData and HKLM).'
     }
 }
 
 Assert-Admin
 
-if (-not (Test-Path $DllPath)) { throw "No existe el DLL: $DllPath" }
+if (-not (Test-Path $DllPath)) { throw "The DLL does not exist: $DllPath" }
 
 $programData = Join-Path $env:ProgramData 'Windhawk'
 $modsDir = Join-Path $programData 'Engine\Mods\64'
 $sourceDir = Join-Path $programData 'ModsSource'
 $engineDir = Join-Path $programData 'Engine'
-if (-not (Test-Path $modsDir)) { throw "No encuentro $modsDir (¿está Windhawk instalado?)" }
+if (-not (Test-Path $modsDir)) { throw "Cannot find $modsDir (is Windhawk installed?)" }
 
 $key = "local@$ModId"
 $libraryName = "$key`_$Version`_$((Get-Random -Minimum 100000 -Maximum 999999)).dll"
 
-# 1) El DLL que carga el motor.
+# 1) The DLL the engine loads.
 Copy-Item $DllPath (Join-Path $modsDir $libraryName) -Force
 Write-Log "DLL -> $modsDir\$libraryName"
 
-# 2) El fuente, para que Windhawk lo muestre como mod local editable.
+# 2) The source, so Windhawk shows it as an editable local mod.
 New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) "$ModId.wh.cpp"
+$source = Join-Path (Split-Path -Parent $PSScriptRoot) "zone-snap.wh.cpp"
 if (Test-Path $source) {
     Copy-Item $source (Join-Path $sourceDir "$key.wh.cpp") -Force
-    Write-Log "fuente -> $sourceDir\$key.wh.cpp"
+    Write-Log "source -> $sourceDir\$key.wh.cpp"
 } else {
-    Write-Log "AVISO: no encuentro $source, se instala solo el DLL"
+    Write-Log "WARNING: cannot find $source, installing the DLL only"
 }
 
-# 3) La clave del registro, con los mismos valores que escribe la UI.
+# 3) The registry key, with the same values the UI writes.
 $root = "HKLM:\SOFTWARE\Windhawk\Engine\Mods\$key"
 New-Item -Path $root -Force | Out-Null
 New-ItemProperty -Path $root -Name LibraryFileName -PropertyType String -Value $libraryName -Force | Out-Null
@@ -72,13 +72,13 @@ New-ItemProperty -Path $root -Name Version -PropertyType String -Value $Version 
 New-ItemProperty -Path $root -Name Disabled -PropertyType DWord -Value 0 -Force | Out-Null
 New-ItemProperty -Path $root -Name SettingsChangeTime -PropertyType DWord `
     -Value ([int][double]::Parse((Get-Date -UFormat %s))) -Force | Out-Null
-Write-Log "registro -> $root"
+Write-Log "registry -> $root"
 
-# 4) Ajustes por defecto (si el usuario ya los tiene, no se tocan).
+# 4) Default settings (if the user already has them, they are left alone).
 $settings = "$root\Settings"
 New-Item -Path $settings -Force | Out-Null
 $defaults = [ordered]@{
-    layouts        = '[2x2] grid:2x2; [DosColumnas] cols:50,50; [Tres] cols:33,34,33'
+    layouts        = '[2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33'
     color          = '#4f9cf0'
     highlightColor = '#bcdcff'
     excludedApps   = ''
@@ -94,20 +94,13 @@ foreach ($name in $intDefaults.Keys) {
         New-ItemProperty -Path $settings -Name $name -PropertyType DWord -Value $intDefaults[$name] -Force | Out-Null
     }
 }
-Write-Log 'ajustes por defecto escritos'
+Write-Log 'default settings written'
 
-# 5) Reiniciar Windhawk y explorer para que el motor cargue el mod.
+# 5) Restart Windhawk so the engine picks up the mod.
 $windhawk = Join-Path $env:ProgramFiles 'Windhawk\windhawk.exe'
 if (Test-Path $windhawk) {
     Start-Process $windhawk -ArgumentList '-restart' -Wait
-    Write-Log 'windhawk reiniciado'
+    Write-Log 'windhawk restarted'
 }
 
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 3
-if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
-    Start-Process explorer.exe
-    Start-Sleep -Seconds 2
-}
-Write-Log 'explorer reiniciado'
 Write-Log 'OK'
