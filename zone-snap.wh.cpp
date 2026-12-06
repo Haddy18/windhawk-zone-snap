@@ -529,13 +529,19 @@ class Overlay {
             DestroySurface();
             return false;
         }
-        SelectObject(dc_, bmp_);
+        old_ = SelectObject(dc_, bmp_);
         width_ = width;
         height_ = height;
         return true;
     }
 
     void DestroySurface() {
+        // The bitmap has to leave the DC before it can be deleted, or the GDI
+        // object stays alive: this runs on every drag now.
+        if (dc_ && old_) {
+            SelectObject(dc_, old_);
+            old_ = nullptr;
+        }
         if (bmp_) {
             DeleteObject(bmp_);
             bmp_ = nullptr;
@@ -577,6 +583,7 @@ class Overlay {
     HWND hwnd_ = nullptr;
     HDC dc_ = nullptr;
     HBITMAP bmp_ = nullptr;
+    HGDIOBJ old_ = nullptr;  // the DC's original bitmap, put back on destroy
     void* bits_ = nullptr;
     int width_ = 0;
     int height_ = 0;
