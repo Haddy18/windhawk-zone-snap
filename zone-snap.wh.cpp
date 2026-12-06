@@ -1,0 +1,913 @@
+// ==WindhawkMod==
+// @id              zone-snap
+// @name            Zone Snap (FancyZones-style zones)
+// @description     Drag a window to a zone and it snaps there, with grid/columns/rows layouts per monitor. No PowerToys needed.
+// @version         0.1.0
+// @author          Haddy18
+// @github          https://github.com/Haddy18/windhawk-zone-snap
+// @include         explorer.exe
+// @compilerOptions -lgdi32 -luser32
+// @architecture    x86-64
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+# Zone Snap
+
+A small replacement for the part of PowerToys' **FancyZones** that matters:
+windows snap into zones when you drop them there.
+
+## How it works
+
+The mod lives inside `explorer.exe`. It watches the shell's global
+`EVENT_SYSTEM_MOVESIZESTART` / `EVENT_SYSTEM_MOVESIZEEND` events (the same ones
+FancyZones uses), paints a translucent overlay of the active layout with its
+own layered window, and on drop moves the window into the zone under the
+cursor. Nothing runs in the background: when the mod is off, no process, no
+service, no tray icon.
+
+## Layouts
+
+The `Layouts` setting is a list separated by `;` (the first one is the
+default), and every entry is an optional `[name]` plus a spec:
+
+| Spec | Zones |
+| --- | --- |
+| `grid:3x2` | 3 columns × 2 rows, all equal |
+| `cols:50,50` | two equal columns, full height |
+| `cols:33,34,33` | three columns, custom widths (weights, normalized) |
+| `cols:2` | two equal columns (a single number is a count) |
+| `rows:70,30` | two rows, custom heights |
+| `cols:60,40 rows` | not supported, use `grid:` or one axis |
+
+Zones are numbered left to right, top to bottom; that order is the index the
+hotkeys use.
+
+Example:
+
+```
+[2x2] grid:2x2; [Editor] cols:70,30; [Tres] cols:33,34,33
+```
+
+## Hotkeys (optional)
+
+Registered on explorer, so they work on the focused window of any app:
+
+- `Ctrl+Alt+1` … `Ctrl+Alt+9`: move the focused window to zone 1…9 of the
+  active layout.
+- `Ctrl+Alt+Left` / `Ctrl+Alt+Right`: previous / next layout. The choice is
+  remembered.
+
+## Settings
+
+- **Gap** / **Outer gap**: pixels between zones and between zones and the
+  monitor's work area.
+- **Opacity** / **Color** / **Highlight color**: the overlay.
+- **Excluded apps**: process names, comma or newline separated
+  (`Taskmgr.exe, devenv.exe`).
+
+## What it does not do (yet)
+
+Compared to FancyZones: no visual layout editor (layouts are text), no custom
+canvas, no spanning a window across two zones, no per-monitor layout memory
+(one layout is active at a time, for every monitor), no "restore the original
+size when dragged out", no zone numbers drawn on the overlay, and a window is
+never snapped while it is being *resized* (that gesture is ignored).
+
+Windows Snap is left alone: dragging a window to the top edge still maximises
+it, and if that changes the window size mid-drag the mod cancels its overlay.
+*/
+// ==/WindhawkModReadme==
+
+// ==WindhawkModSettings==
+/*
+- layouts: "[2x2] grid:2x2; [DosColumnas] cols:50,50; [Tres] cols:33,34,33"
+  $name: Layouts
+  $description: Layouts separated by ';'. Each one is an optional [name] plus grid:RxC, cols:w1,w2,... or rows:h1,h2,...
+- gap: 8
+  $name: Gap between zones (px)
+  $description: Empty space between two neighbouring zones.
+- outerGap: 8
+  $name: Outer gap (px)
+  $description: Empty space between the zones and the edges of the monitor work area.
+- opacity: 35
+  $name: Overlay opacity (0-100)
+  $description: Transparency of the zone overlay while dragging a window.
+- color: "#4f9cf0"
+  $name: Overlay color
+  $description: Fill color of the zones, as #RRGGBB.
+- highlightColor: "#bcdcff"
+  $name: Highlight color
+  $description: Fill color of the zone under the cursor, as #RRGGBB.
+- dragToZone: true
+  $name: Snap on drop
+  $description: Show the overlay while moving a window and snap it into the zone under the cursor when released.
+- hotkeys: true
+  $name: Enable hotkeys
+  $description: Ctrl+Alt+1..9 moves the focused window to a zone, Ctrl+Alt+Left/Right switches layout.
+- excludedApps: ""
+  $name: Excluded apps
+  $description: Process names (Taskmgr.exe, devenv.exe) that are never snapped. Comma or newline separated.
+*/
+// ==/WindhawkModSettings==
+
+#define NOMINMAX 1
+
+#include <windows.h>
+#include <windhawk_api.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cwchar>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+struct Settings {
+    std::wstring layouts = L"[2x2] grid:2x2";
+    int gap = 8;
+    int outerGap = 8;
+    int opacity = 35;
+    COLORREF color = RGB(0x4f, 0x9c, 0xf0);
+    COLORREF highlight = RGB(0xbc, 0xdc, 0xff);
+    bool dragToZone = true;
+    bool hotkeys = true;
+    std::vector<std::wstring> excluded;
+};
+
+Settings g_settings;
+
+std::wstring GetStringSetting(PCWSTR name) {
+    PCWSTR value = Wh_GetStringSetting(name);
+    std::wstring result = value ? value : L"";
+    if (value)
+        Wh_FreeStringSetting(value);
+    return result;
+}
+
+std::wstring Trim(const std::wstring& s) {
+    size_t begin = s.find_first_not_of(L" \t\r\n");
+    if (begin == std::wstring::npos)
+        return L"";
+    size_t end = s.find_last_not_of(L" \t\r\n");
+    return s.substr(begin, end - begin + 1);
+}
+
+std::wstring ToLower(std::wstring s) {
+    for (wchar_t& c : s)
+        c = (wchar_t)towlower(c);
+    return s;
+}
+
+// Splits on any of the given separators.
+std::vector<std::wstring> Split(const std::wstring& s,
+                                const wchar_t* separators) {
+    std::vector<std::wstring> parts;
+    std::wstring current;
+    for (wchar_t c : s) {
+        if (wcschr(separators, c)) {
+            std::wstring t = Trim(current);
+            if (!t.empty())
+                parts.push_back(t);
+            current.clear();
+        } else {
+            current += c;
+        }
+    }
+    std::wstring t = Trim(current);
+    if (!t.empty())
+        parts.push_back(t);
+    return parts;
+}
+
+bool ParseColor(const std::wstring& text, COLORREF* out) {
+    std::wstring s = Trim(text);
+    if (s.size() != 7 || s[0] != L'#')
+        return false;
+    for (size_t i = 1; i < s.size(); i++) {
+        if (!iswxdigit(s[i]))
+            return false;
+    }
+    unsigned long value = wcstoul(s.c_str() + 1, nullptr, 16);
+    *out = RGB((BYTE)((value >> 16) & 0xff), (BYTE)((value >> 8) & 0xff),
+               (BYTE)(value & 0xff));
+    return true;
+}
+
+void LoadSettings() {
+    Settings s;
+    std::wstring layouts = GetStringSetting(L"layouts");
+    if (!Trim(layouts).empty())
+        s.layouts = layouts;
+
+    s.gap = std::clamp(Wh_GetIntSetting(L"gap"), 0, 200);
+    s.outerGap = std::clamp(Wh_GetIntSetting(L"outerGap"), 0, 200);
+    s.opacity = std::clamp(Wh_GetIntSetting(L"opacity"), 0, 100);
+
+    COLORREF c = s.color;
+    if (ParseColor(GetStringSetting(L"color"), &c))
+        s.color = c;
+    COLORREF h = s.highlight;
+    if (ParseColor(GetStringSetting(L"highlightColor"), &h))
+        s.highlight = h;
+
+    s.dragToZone = Wh_GetIntSetting(L"dragToZone") != 0;
+    s.hotkeys = Wh_GetIntSetting(L"hotkeys") != 0;
+
+    for (const std::wstring& name : Split(GetStringSetting(L"excludedApps"), L",;\r\n"))
+        s.excluded.push_back(name);
+
+    g_settings = s;
+}
+
+// ---------------------------------------------------------------------------
+// Layouts
+// ---------------------------------------------------------------------------
+
+struct Layout {
+    std::wstring name;
+    std::vector<double> cols;  // normalized widths, left to right
+    std::vector<double> rows;  // normalized heights, top to bottom
+};
+
+std::vector<Layout> g_layouts;
+int g_activeLayout = 0;
+
+bool ParseWeights(const std::wstring& text, std::vector<double>* out) {
+    out->clear();
+    for (const std::wstring& token : Split(text, L",")) {
+        wchar_t* end = nullptr;
+        double value = wcstod(token.c_str(), &end);
+        if (value <= 0 || (end && *end != L'\0'))
+            return false;
+        out->push_back(value);
+    }
+    if (out->empty())
+        return false;
+
+    // A single number means "this many equal parts".
+    if (out->size() == 1) {
+        double count = (*out)[0];
+        if (count < 1 || count > 10 || count != (double)(int)count)
+            return false;
+        out->assign((size_t)count, 1.0);
+    }
+
+    double sum = 0;
+    for (double v : *out)
+        sum += v;
+    if (sum <= 0)
+        return false;
+    for (double& v : *out)
+        v /= sum;
+    return true;
+}
+
+bool ParseLayoutSpec(std::wstring spec, Layout* layout) {
+    spec = Trim(spec);
+    if (spec.empty())
+        return false;
+
+    if (spec[0] == L'[') {
+        size_t close = spec.find(L']');
+        if (close == std::wstring::npos)
+            return false;
+        layout->name = Trim(spec.substr(1, close - 1));
+        spec = Trim(spec.substr(close + 1));
+    }
+
+    std::wstring lower = ToLower(spec);
+    if (lower.rfind(L"grid:", 0) == 0) {
+        std::wstring body = lower.substr(5);
+        size_t x = body.find(L'x');
+        if (x == std::wstring::npos)
+            return false;
+        int cols = _wtoi(body.substr(0, x).c_str());
+        int rows = _wtoi(body.substr(x + 1).c_str());
+        if (cols < 1 || cols > 10 || rows < 1 || rows > 10)
+            return false;
+        layout->cols.assign((size_t)cols, 1.0 / cols);
+        layout->rows.assign((size_t)rows, 1.0 / rows);
+    } else if (lower.rfind(L"cols:", 0) == 0) {
+        if (!ParseWeights(lower.substr(5), &layout->cols))
+            return false;
+        layout->rows.assign(1, 1.0);
+    } else if (lower.rfind(L"rows:", 0) == 0) {
+        if (!ParseWeights(lower.substr(5), &layout->rows))
+            return false;
+        layout->cols.assign(1, 1.0);
+    } else {
+        return false;
+    }
+
+    if (layout->name.empty()) {
+        if (lower.rfind(L"grid:", 0) == 0) {
+            layout->name = lower.substr(5);
+        } else {
+            layout->name = lower.substr(0, 4) + L" " + spec.substr(5);
+        }
+    }
+    return true;
+}
+
+void LoadLayouts() {
+    g_layouts.clear();
+    for (const std::wstring& spec : Split(g_settings.layouts, L";\r\n")) {
+        Layout layout;
+        if (ParseLayoutSpec(spec, &layout))
+            g_layouts.push_back(layout);
+        else
+            Wh_Log(L"invalid layout: %s", spec.c_str());
+    }
+    if (g_layouts.empty()) {
+        Layout fallback;
+        fallback.name = L"2x2";
+        fallback.cols.assign(2, 0.5);
+        fallback.rows.assign(2, 0.5);
+        g_layouts.push_back(fallback);
+        Wh_Log(L"no valid layout, using 2x2");
+    }
+
+    int saved = Wh_GetIntValue(L"activeLayout", 0);
+    if (saved < 0 || saved >= (int)g_layouts.size())
+        saved = 0;
+    g_activeLayout = saved;
+}
+
+const Layout& ActiveLayout() {
+    if (g_activeLayout < 0 || g_activeLayout >= (int)g_layouts.size())
+        g_activeLayout = 0;
+    return g_layouts[g_activeLayout];
+}
+
+std::vector<RECT> ComputeZones(const Layout& layout, const RECT& workArea) {
+    std::vector<RECT> zones;
+    RECT area = workArea;
+    int outer = g_settings.outerGap;
+    area.left += outer;
+    area.top += outer;
+    area.right -= outer;
+    area.bottom -= outer;
+    if (area.right - area.left < 80 || area.bottom - area.top < 80)
+        return zones;
+
+    int width = area.right - area.left;
+    int height = area.bottom - area.top;
+
+    std::vector<int> xs;
+    xs.push_back(area.left);
+    double acc = 0;
+    for (size_t i = 0; i < layout.cols.size(); i++) {
+        acc += layout.cols[i];
+        int x = (i + 1 == layout.cols.size())
+                    ? area.right
+                    : area.left + (int)lround(width * acc);
+        xs.push_back(x);
+    }
+
+    std::vector<int> ys;
+    ys.push_back(area.top);
+    acc = 0;
+    for (size_t i = 0; i < layout.rows.size(); i++) {
+        acc += layout.rows[i];
+        int y = (i + 1 == layout.rows.size())
+                    ? area.bottom
+                    : area.top + (int)lround(height * acc);
+        ys.push_back(y);
+    }
+
+    int half = g_settings.gap / 2;
+    for (size_t r = 0; r + 1 < ys.size(); r++) {
+        for (size_t c = 0; c + 1 < xs.size(); c++) {
+            RECT zone;
+            zone.left = xs[c] + (c == 0 ? 0 : half);
+            zone.top = ys[r] + (r == 0 ? 0 : half);
+            zone.right = xs[c + 1] - (c + 1 == layout.cols.size() ? 0 : half);
+            zone.bottom = ys[r + 1] - (r + 1 == layout.rows.size() ? 0 : half);
+            if (zone.right - zone.left > 40 && zone.bottom - zone.top > 40)
+                zones.push_back(zone);
+        }
+    }
+    return zones;
+}
+
+// ---------------------------------------------------------------------------
+// Overlay
+// ---------------------------------------------------------------------------
+
+inline uint32_t Premultiplied(COLORREF color, int alpha) {
+    int r = GetRValue(color) * alpha / 255;
+    int g = GetGValue(color) * alpha / 255;
+    int b = GetBValue(color) * alpha / 255;
+    return ((uint32_t)alpha << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) |
+           (uint32_t)b;
+}
+
+class Overlay {
+   public:
+    bool EnsureWindow() {
+        if (hwnd_)
+            return true;
+        WNDCLASSEXW wc = {sizeof(wc)};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"ZoneSnap_Overlay";
+        RegisterClassExW(&wc);  // ok if it already exists
+        hwnd_ = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            L"ZoneSnap_Overlay", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+            wc.hInstance, nullptr);
+        return hwnd_ != nullptr;
+    }
+
+    HWND Hwnd() const { return hwnd_; }
+
+    void Show(const RECT& target,
+              const std::vector<RECT>& zones,
+              int hot) {
+        if (!EnsureWindow())
+            return;
+        int width = target.right - target.left;
+        int height = target.bottom - target.top;
+        if (width <= 0 || height <= 0)
+            return;
+        if (!EnsureSurface(width, height))
+            return;
+
+        memset(bits_, 0, (size_t)width * height * 4);
+
+        int alpha = g_settings.opacity * 255 / 100;
+        int hotAlpha = std::min(255, alpha + 45);
+        uint32_t fill = Premultiplied(g_settings.color, alpha);
+        uint32_t hotFill = Premultiplied(g_settings.highlight, hotAlpha);
+        uint32_t border = Premultiplied(g_settings.highlight,
+                                        std::min(255, alpha + 70));
+
+        for (size_t i = 0; i < zones.size(); i++) {
+            RECT r = zones[i];
+            OffsetRect(&r, -target.left, -target.top);
+            Fill(r, (int)i == hot ? hotFill : fill);
+            Frame(r, 1, border);
+        }
+
+        POINT dst = {target.left, target.top};
+        POINT src = {0, 0};
+        SIZE size = {width, height};
+        BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd_, nullptr, &dst, &size, dc_, &src, 0, &blend,
+                            ULW_ALPHA);
+        SetWindowPos(hwnd_, HWND_TOPMOST, target.left, target.top, width,
+                     height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    void Hide() {
+        if (hwnd_)
+            ShowWindow(hwnd_, SW_HIDE);
+    }
+
+   private:
+    bool EnsureSurface(int width, int height) {
+        if (bits_ && width == width_ && height == height_)
+            return true;
+        DestroySurface();
+        HDC screen = GetDC(nullptr);
+        dc_ = CreateCompatibleDC(screen);
+        ReleaseDC(nullptr, screen);
+        if (!dc_)
+            return false;
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = width;
+        bi.bmiHeader.biHeight = -height;  // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        bmp_ = CreateDIBSection(dc_, &bi, DIB_RGB_COLORS, &bits_, nullptr, 0);
+        if (!bmp_ || !bits_) {
+            DestroySurface();
+            return false;
+        }
+        SelectObject(dc_, bmp_);
+        width_ = width;
+        height_ = height;
+        return true;
+    }
+
+    void DestroySurface() {
+        if (bmp_) {
+            DeleteObject(bmp_);
+            bmp_ = nullptr;
+        }
+        if (dc_) {
+            DeleteDC(dc_);
+            dc_ = nullptr;
+        }
+        bits_ = nullptr;
+        width_ = height_ = 0;
+    }
+
+    void Fill(RECT r, uint32_t color) {
+        if (!bits_)
+            return;
+        r.left = std::max<LONG>(0, r.left);
+        r.top = std::max<LONG>(0, r.top);
+        r.right = std::min<LONG>(width_, r.right);
+        r.bottom = std::min<LONG>(height_, r.bottom);
+        uint32_t* pixels = (uint32_t*)bits_;
+        for (LONG y = r.top; y < r.bottom; y++) {
+            uint32_t* row = pixels + (size_t)y * width_;
+            for (LONG x = r.left; x < r.right; x++)
+                row[x] = color;
+        }
+    }
+
+    void Frame(RECT r, int thickness, uint32_t color) {
+        RECT top = {r.left, r.top, r.right, r.top + thickness};
+        RECT bottom = {r.left, r.bottom - thickness, r.right, r.bottom};
+        RECT left = {r.left, r.top, r.left + thickness, r.bottom};
+        RECT right = {r.right - thickness, r.top, r.right, r.bottom};
+        Fill(top, color);
+        Fill(bottom, color);
+        Fill(left, color);
+        Fill(right, color);
+    }
+
+    HWND hwnd_ = nullptr;
+    HDC dc_ = nullptr;
+    HBITMAP bmp_ = nullptr;
+    void* bits_ = nullptr;
+    int width_ = 0;
+    int height_ = 0;
+};
+
+Overlay g_overlay;
+
+// ---------------------------------------------------------------------------
+// Drag handling
+// ---------------------------------------------------------------------------
+
+const UINT kTimerDrag = 1;
+const UINT kMsgPlace = WM_APP + 1;
+const UINT kMsgReload = WM_APP + 2;
+
+struct DragState {
+    bool active = false;
+    bool canceled = false;
+    HWND hwnd = nullptr;
+    RECT startRect = {};
+    RECT monitorRect = {};
+    std::vector<RECT> zones;
+    int hot = -1;
+};
+
+DragState g_drag;
+HWND g_msgWindow = nullptr;
+DWORD g_workerThreadId = 0;
+HANDLE g_workerThread = nullptr;
+
+bool IsExcluded(HWND hwnd) {
+    if (g_settings.excluded.empty())
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid)
+        return false;
+    HANDLE process =
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    WCHAR path[MAX_PATH];
+    DWORD size = MAX_PATH;
+    bool excluded = false;
+    if (QueryFullProcessImageNameW(process, 0, path, &size)) {
+        const WCHAR* base = wcsrchr(path, L'\\');
+        base = base ? base + 1 : path;
+        for (const std::wstring& name : g_settings.excluded) {
+            if (_wcsicmp(base, name.c_str()) == 0) {
+                excluded = true;
+                break;
+            }
+        }
+    }
+    CloseHandle(process);
+    return excluded;
+}
+
+int ZoneAtPoint(const std::vector<RECT>& zones, POINT pt) {
+    for (size_t i = 0; i < zones.size(); i++) {
+        if (PtInRect(&zones[i], pt))
+            return (int)i;
+    }
+    return -1;
+}
+
+void PlaceWindow(HWND hwnd, const RECT& zone) {
+    if (!IsWindow(hwnd))
+        return;
+    if (IsZoomed(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    SetWindowPos(hwnd, nullptr, zone.left, zone.top, zone.right - zone.left,
+                 zone.bottom - zone.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+void UpdateOverlay(POINT cursor) {
+    HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL);
+    if (!monitor)
+        return;
+    MONITORINFO info = {sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info))
+        return;
+
+    if (!EqualRect(&info.rcMonitor, &g_drag.monitorRect) ||
+        g_drag.zones.empty()) {
+        g_drag.monitorRect = info.rcMonitor;
+        g_drag.zones = ComputeZones(ActiveLayout(), info.rcWork);
+        g_drag.hot = -1;
+    }
+
+    int hot = ZoneAtPoint(g_drag.zones, cursor);
+    if (hot == g_drag.hot)
+        return;
+    g_drag.hot = hot;
+    g_overlay.Show(g_drag.monitorRect, g_drag.zones, hot);
+}
+
+void EndDrag(bool snap) {
+    KillTimer(g_msgWindow, kTimerDrag);
+    g_overlay.Hide();
+    if (snap && g_drag.active && !g_drag.canceled && g_drag.hot >= 0 &&
+        g_drag.hot < (int)g_drag.zones.size() && IsWindow(g_drag.hwnd)) {
+        RECT zone = g_drag.zones[g_drag.hot];
+        HWND target = g_drag.hwnd;
+        // Let the shell finish its own move handling before we touch the
+        // window, otherwise the drop can overwrite our position.
+        PostMessageW(g_msgWindow, kMsgPlace, (WPARAM)target,
+                     (LPARAM)new RECT(zone));
+    }
+    g_drag = DragState();
+}
+
+bool IsSnappable(HWND hwnd) {
+    if (!hwnd || !IsWindowVisible(hwnd))
+        return false;
+    if (hwnd == g_overlay.Hwnd() || hwnd == g_msgWindow)
+        return false;
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd)
+        return false;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if (!(style & WS_VISIBLE) || (style & WS_CHILD))
+        return false;
+    if (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
+        return false;
+    if (IsZoomed(hwnd))
+        return false;
+    if (IsExcluded(hwnd))
+        return false;
+
+    // Skip windows that fill the monitor: fullscreen apps and games.
+    RECT rect;
+    if (!GetWindowRect(hwnd, &rect))
+        return false;
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info) && EqualRect(&rect, &info.rcMonitor))
+        return false;
+
+    return true;
+}
+
+void OnMoveStart(HWND hwnd) {
+    if (!g_settings.dragToZone)
+        return;
+    if (g_layouts.empty())
+        return;
+    if (!IsSnappable(hwnd))
+        return;
+
+    if (!GetWindowRect(hwnd, &g_drag.startRect))
+        return;
+
+    g_drag.active = true;
+    g_drag.canceled = false;
+    g_drag.hwnd = hwnd;
+    g_drag.hot = -1;
+    g_drag.zones.clear();
+    g_drag.monitorRect = RECT{};
+    SetTimer(g_msgWindow, kTimerDrag, 30, nullptr);
+}
+
+void OnMoveEnd(HWND hwnd) {
+    if (!g_drag.active || hwnd != g_drag.hwnd)
+        return;
+    EndDrag(true);
+}
+
+void OnTick() {
+    if (!g_drag.active) {
+        KillTimer(g_msgWindow, kTimerDrag);
+        return;
+    }
+    if (!IsWindow(g_drag.hwnd)) {
+        EndDrag(false);
+        return;
+    }
+    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) {
+        g_drag.canceled = true;
+        EndDrag(false);
+        return;
+    }
+
+    RECT rect;
+    if (GetWindowRect(g_drag.hwnd, &rect)) {
+        // Being resized instead of moved: leave it alone.
+        if (rect.right - rect.left != g_drag.startRect.right - g_drag.startRect.left ||
+            rect.bottom - rect.top != g_drag.startRect.bottom - g_drag.startRect.top) {
+            EndDrag(false);
+            return;
+        }
+    }
+
+    POINT cursor;
+    if (GetCursorPos(&cursor))
+        UpdateOverlay(cursor);
+}
+
+void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
+                           LONG idObject, LONG idChild, DWORD, DWORD) {
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
+        return;
+    if (event == EVENT_SYSTEM_MOVESIZESTART)
+        OnMoveStart(hwnd);
+    else if (event == EVENT_SYSTEM_MOVESIZEEND)
+        OnMoveEnd(hwnd);
+}
+
+// ---------------------------------------------------------------------------
+// Hotkeys
+// ---------------------------------------------------------------------------
+
+void UnregisterHotkeys() {
+    if (!g_msgWindow)
+        return;
+    UnregisterHotKey(g_msgWindow, 1);
+    UnregisterHotKey(g_msgWindow, 2);
+    for (int i = 0; i < 9; i++)
+        UnregisterHotKey(g_msgWindow, 100 + i);
+}
+
+void RegisterHotkeys() {
+    UnregisterHotkeys();
+    if (!g_settings.hotkeys)
+        return;
+    for (int i = 0; i < 9; i++) {
+        if (!RegisterHotKey(g_msgWindow, 100 + i, MOD_CONTROL | MOD_ALT,
+                            VK_NUMPAD1 + i)) {
+            Wh_Log(L"hotkey for zone %d not available", i + 1);
+        }
+    }
+    RegisterHotKey(g_msgWindow, 1, MOD_CONTROL | MOD_ALT, VK_LEFT);
+    RegisterHotKey(g_msgWindow, 2, MOD_CONTROL | MOD_ALT, VK_RIGHT);
+}
+
+void SnapForegroundWindow(int zoneIndex) {
+    HWND hwnd = GetForegroundWindow();
+    if (!hwnd || IsZoomed(hwnd) || IsExcluded(hwnd))
+        return;
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info))
+        return;
+    std::vector<RECT> zones = ComputeZones(ActiveLayout(), info.rcWork);
+    if (zoneIndex < 0 || zoneIndex >= (int)zones.size())
+        return;
+    PlaceWindow(hwnd, zones[zoneIndex]);
+}
+
+void CycleLayout(int delta) {
+    if (g_layouts.size() < 2)
+        return;
+    int count = (int)g_layouts.size();
+    g_activeLayout = ((g_activeLayout + delta) % count + count) % count;
+    Wh_SetIntValue(L"activeLayout", g_activeLayout);
+    Wh_Log(L"active layout: %s", g_layouts[g_activeLayout].name.c_str());
+}
+
+LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_TIMER:
+            if (wParam == kTimerDrag)
+                OnTick();
+            return 0;
+        case WM_HOTKEY: {
+            int id = (int)wParam;
+            if (id >= 100 && id < 109) {
+                SnapForegroundWindow(id - 100);
+            } else if (id == 1) {
+                CycleLayout(-1);
+            } else if (id == 2) {
+                CycleLayout(1);
+            }
+            return 0;
+        }
+        case kMsgPlace: {
+            RECT* zone = (RECT*)lParam;
+            if (zone) {
+                PlaceWindow((HWND)wParam, *zone);
+                delete zone;
+            }
+            return 0;
+        }
+        case kMsgReload:
+            RegisterHotkeys();
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+DWORD WINAPI WorkerThread(LPVOID) {
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = MsgProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"ZoneSnap_Message";
+    RegisterClassExW(&wc);
+    g_msgWindow = CreateWindowExW(0, L"ZoneSnap_Message", L"Zone Snap", 0, 0, 0,
+                                  0, 0, HWND_MESSAGE, nullptr, wc.hInstance,
+                                  nullptr);
+    if (!g_msgWindow) {
+        Wh_Log(L"could not create the message window");
+        return 1;
+    }
+
+    // Deliberately not WINEVENT_SKIPOWNPROCESS: the mod lives in explorer.exe
+    // and Explorer's own windows are the ones the user drags the most. The
+    // overlay and the message window are filtered out in IsSnappable.
+    HWINEVENTHOOK hook = SetWinEventHook(
+        EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr,
+        WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (!hook)
+        Wh_Log(L"SetWinEventHook failed: %d", (int)GetLastError());
+
+    RegisterHotkeys();
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (hook)
+        UnhookWinEvent(hook);
+    UnregisterHotkeys();
+    g_overlay.Hide();
+    return 0;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Windhawk entry points
+// ---------------------------------------------------------------------------
+
+BOOL Wh_ModInit() {
+    Wh_Log(L"Zone Snap %s", WH_MOD_VERSION);
+    LoadSettings();
+    LoadLayouts();
+
+    g_workerThread = CreateThread(nullptr, 0, WorkerThread, nullptr, 0,
+                                  &g_workerThreadId);
+    if (!g_workerThread) {
+        Wh_Log(L"CreateThread failed: %d", (int)GetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void Wh_ModUninit() {
+    if (g_workerThreadId)
+        PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0);
+    // The worker owns every window and hook, so it has to be gone before
+    // the DLL can be unloaded.
+    if (g_workerThread) {
+        WaitForSingleObject(g_workerThread, 3000);
+        CloseHandle(g_workerThread);
+        g_workerThread = nullptr;
+    }
+}
+
+void Wh_ModSettingsChanged() {
+    LoadSettings();
+    LoadLayouts();
+    if (g_msgWindow)
+        PostMessageW(g_msgWindow, kMsgReload, 0, 0);
+}

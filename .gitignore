@@ -1,0 +1,5 @@
+build/
+tools/windhawk-include/
+*.obj
+*.dll
+*.exe
