@@ -73,9 +73,12 @@ hotkeys use. Default:
 ## Hotkeys
 
 Enabled by the `hotkeys` setting, registered by the mod's own process so they
-act on the focused window of any app:
+act on the focused window of any app. The digits are the **numpad** ones, with
+NumLock on: a global `Ctrl+Alt+<top-row digit>` would steal AltGr+digit from
+every app on the layouts where AltGr arrives as Ctrl+Alt (German, French,
+Polish, …).
 
-- `Ctrl+Alt+1` … `Ctrl+Alt+9` — move the focused window into zone 1…9.
+- `Ctrl+Alt+Numpad 1` … `9` — move the focused window into zone 1…9.
 - `Ctrl+Alt+Left` / `Ctrl+Alt+Right` — previous / next layout. The choice is
   stored per user and survives restarts.
 
@@ -90,7 +93,7 @@ act on the focused window of any app:
 | `color` / `highlightColor` | `#RRGGBB` fill and fill-under-cursor |
 | `dragToZone` | snap on drop (turn off to keep only the hotkeys) |
 | `hotkeys` | register `Ctrl+Alt+…` |
-| `excludedApps` | process names never snapped, `Taskmgr.exe, devenv.exe` |
+| `excludedApps` | comma-separated process names never snapped, `Taskmgr.exe, devenv.exe` |
 
 Changes apply while the mod runs: the settings callback reloads them and
 re-registers the hotkeys.
@@ -101,9 +104,14 @@ area.
 
 ## Similar mods
 
-- **Tiling Helper** tiles the focused window with hotkeys and its own layouts.
-  Zone Snap is about the drag: the overlay of the zones while you move the
-  window, and the drop decides where it lands; the hotkeys are only a shortcut.
+- **Tiling Helper** tiles every window of a monitor with one Master+Stack
+  layout, using hotkeys, and retiles them as they come and go. Zone Snap has no
+  continuous management: its point is the drag, the overlay of the zones while
+  the window moves and the drop deciding where it lands; the hotkeys are only a
+  shortcut.
+- **Snap Commander** moves the active window to halves and corners with
+  hotkeys, which overlaps with Zone Snap's hotkeys only: it has no layouts and
+  no overlay while dragging.
 - **Slick Window Arrangement** snaps a window to screen edges and to the edges
   of other windows; it has no layouts and no zone overlay.
 - **MultiWM** manages windows continuously and per virtual desktop; Zone Snap

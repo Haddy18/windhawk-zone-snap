@@ -61,19 +61,25 @@ Example:
 ## Hotkeys (optional)
 
 Registered by the mod's own process, so they work on the focused window of
-any app:
+any app. The digits are the **numpad** ones, with NumLock on: a global
+`Ctrl+Alt+<top-row digit>` would take AltGr+digit away from every app on the
+layouts where AltGr arrives as Ctrl+Alt (German, French, Polish, …).
 
-- `Ctrl+Alt+1` … `Ctrl+Alt+9`: move the focused window to zone 1…9 of the
+- `Ctrl+Alt+Numpad 1` … `9`: move the focused window to zone 1…9 of the
   active layout.
 - `Ctrl+Alt+Left` / `Ctrl+Alt+Right`: previous / next layout. The choice is
   remembered.
 
 ## Similar mods
 
-- **Tiling Helper** tiles the focused window with hotkeys and its own layouts.
-  Zone Snap is about the drag: the overlay of the zones while you move the
-  window, and the drop decides where it lands. The hotkeys are a shortcut on
-  top of that, not the point.
+- **Tiling Helper** tiles every window of a monitor with one Master+Stack
+  layout, using hotkeys, and retiles them as they come and go. Zone Snap has
+  no continuous management: its point is the drag, the overlay of the zones
+  while the window moves and the drop deciding where it lands. Its hotkeys are
+  a shortcut on top, not the way the mod is used.
+- **Snap Commander** moves the active window to halves and corners with
+  hotkeys. That overlaps with Zone Snap's hotkeys only; it has no layouts and
+  no overlay while dragging.
 - **Slick Window Arrangement** snaps a window to screen edges and to the edges
   of other windows; it has no layouts and no zone overlay.
 - **MultiWM** manages windows continuously and per virtual desktop; Zone Snap
@@ -116,7 +122,7 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
   $description: Empty space between the zones and the edges of the monitor work area.
 - opacity: 35
   $name: Overlay opacity (0-100)
-  $description: Transparency of the zone overlay while dragging a window.
+  $description: How strongly the zones are painted while a window is dragged. 0 is invisible, 100 is solid.
 - color: "#4f9cf0"
   $name: Overlay color
   $description: Fill color of the zones, as #RRGGBB.
@@ -128,10 +134,10 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
   $description: Show the overlay while moving a window and snap it into the zone under the cursor when released.
 - hotkeys: true
   $name: Enable hotkeys
-  $description: Ctrl+Alt+1..9 moves the focused window to a zone, Ctrl+Alt+Left/Right switches layout.
+  $description: Ctrl+Alt+Numpad 1..9 (NumLock on) moves the focused window to a zone, Ctrl+Alt+Left/Right switches layout.
 - excludedApps: ""
   $name: Excluded apps
-  $description: Process names (Taskmgr.exe, devenv.exe) that are never snapped. Comma or newline separated.
+  $description: Process names (Taskmgr.exe, devenv.exe) that are never snapped, comma separated.
 */
 // ==/WindhawkModSettings==
 
@@ -143,6 +149,7 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
@@ -594,6 +601,10 @@ struct DragState {
 };
 
 DragState g_drag;
+// Pending placement, handled on the worker thread (both sides of kMsgPlace run
+// there, so nothing has to be allocated or freed).
+HWND g_pendingHwnd = nullptr;
+RECT g_pendingZone = {};
 HWND g_msgWindow = nullptr;
 DWORD g_workerThreadId = 0;
 HANDLE g_workerThread = nullptr;
@@ -637,11 +648,14 @@ int ZoneAtPoint(const std::vector<RECT>& zones, POINT pt) {
 void PlaceWindow(HWND hwnd, const RECT& zone) {
     if (!IsWindow(hwnd))
         return;
+    // Async on purpose: a hung window must not stall the mod's worker thread,
+    // which also owns the overlay and the hotkeys.
     if (IsZoomed(hwnd))
-        ShowWindow(hwnd, SW_RESTORE);
+        ShowWindowAsync(hwnd, SW_RESTORE);
     SetWindowPos(hwnd, nullptr, zone.left, zone.top, zone.right - zone.left,
                  zone.bottom - zone.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+                     SWP_ASYNCWINDOWPOS);
 }
 
 void UpdateOverlay(POINT cursor) {
@@ -652,15 +666,19 @@ void UpdateOverlay(POINT cursor) {
     if (!GetMonitorInfoW(monitor, &info))
         return;
 
+    bool recomputed = false;
     if (!EqualRect(&info.rcMonitor, &g_drag.monitorRect) ||
         g_drag.zones.empty()) {
         g_drag.monitorRect = info.rcMonitor;
         g_drag.zones = ComputeZones(ActiveLayout(), info.rcWork);
         g_drag.hot = -1;
+        recomputed = true;
     }
 
+    // A drag that starts in a gap or in the outer margin has to paint the
+    // zones too, not wait for the cursor to enter one.
     int hot = ZoneAtPoint(g_drag.zones, cursor);
-    if (hot == g_drag.hot)
+    if (hot == g_drag.hot && !recomputed)
         return;
     g_drag.hot = hot;
     g_overlay.Show(g_drag.monitorRect, g_drag.zones, hot);
@@ -671,12 +689,11 @@ void EndDrag(bool snap) {
     g_overlay.Hide();
     if (snap && g_drag.active && !g_drag.canceled && g_drag.hot >= 0 &&
         g_drag.hot < (int)g_drag.zones.size() && IsWindow(g_drag.hwnd)) {
-        RECT zone = g_drag.zones[g_drag.hot];
-        HWND target = g_drag.hwnd;
+        g_pendingHwnd = g_drag.hwnd;
+        g_pendingZone = g_drag.zones[g_drag.hot];
         // Let the shell finish its own move handling before we touch the
         // window, otherwise the drop can overwrite our position.
-        PostMessageW(g_msgWindow, kMsgPlace, (WPARAM)target,
-                     (LPARAM)new RECT(zone));
+        PostMessageW(g_msgWindow, kMsgPlace, 0, 0);
     }
     g_drag = DragState();
 }
@@ -799,8 +816,10 @@ void RegisterHotkeys() {
             Wh_Log(L"hotkey for zone %d not available", i + 1);
         }
     }
-    RegisterHotKey(g_msgWindow, 1, MOD_CONTROL | MOD_ALT, VK_LEFT);
-    RegisterHotKey(g_msgWindow, 2, MOD_CONTROL | MOD_ALT, VK_RIGHT);
+    if (!RegisterHotKey(g_msgWindow, 1, MOD_CONTROL | MOD_ALT, VK_LEFT))
+        Wh_Log(L"hotkey for the previous layout not available");
+    if (!RegisterHotKey(g_msgWindow, 2, MOD_CONTROL | MOD_ALT, VK_RIGHT))
+        Wh_Log(L"hotkey for the next layout not available");
 }
 
 void SnapForegroundWindow(int zoneIndex) {
@@ -843,15 +862,17 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
-        case kMsgPlace: {
-            RECT* zone = (RECT*)lParam;
-            if (zone) {
-                PlaceWindow((HWND)wParam, *zone);
-                delete zone;
+        case kMsgPlace:
+            if (g_pendingHwnd) {
+                PlaceWindow(g_pendingHwnd, g_pendingZone);
+                g_pendingHwnd = nullptr;
             }
             return 0;
-        }
         case kMsgReload:
+            // Settings are reloaded here, on the thread that reads them, so a
+            // save can never free a vector while a drag is iterating it.
+            LoadSettings();
+            LoadLayouts();
             RegisterHotkeys();
             return 0;
         default:
@@ -930,8 +951,8 @@ void WhTool_ModUninit() {
 }
 
 void WhTool_ModSettingsChanged() {
-    LoadSettings();
-    LoadLayouts();
+    // Only the message: the reload itself happens on the worker thread, which
+    // is the one reading the settings, the layouts and the hotkeys.
     if (g_msgWindow)
         PostMessageW(g_msgWindow, kMsgReload, 0, 0);
 }
