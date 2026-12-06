@@ -88,6 +88,7 @@ $defaults = [ordered]@{
     layouts        = '[2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33'
     color          = '#4f9cf0'
     highlightColor = '#bcdcff'
+    activation     = 'always'
     excludedApps   = ''
 }
 foreach ($name in $defaults.Keys) {

@@ -90,6 +90,9 @@ layouts where AltGr arrives as Ctrl+Alt (German, French, Polish, …).
 - **Gap** / **Outer gap**: pixels between zones and between zones and the
   monitor's work area.
 - **Opacity** / **Color** / **Highlight color**: the overlay.
+- **When to snap**: `always`, `only while Shift is held` (a normal drag moves the
+  window freely) or `except while Shift is held`. Shift can be pressed or
+  released in the middle of a drag and the zones follow.
 - **Excluded apps**: comma-separated process names (`Taskmgr.exe, devenv.exe`).
 
 ## What it does not do (yet)
@@ -131,6 +134,13 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 - dragToZone: true
   $name: Snap on drop
   $description: Show the overlay while moving a window and snap it into the zone under the cursor when released.
+- activation: always
+  $name: When to snap
+  $description: With 'Only while Shift is held', a normal drag moves the window freely and the zones appear when you press Shift. With 'Except while Shift is held' it is the other way round.
+  $options:
+    - always: Always
+    - hold-shift: Only while Shift is held
+    - skip-shift: Except while Shift is held
 - hotkeys: true
   $name: Enable hotkeys
   $description: Ctrl+Alt+Numpad 1..9 (NumLock on) moves the focused window to a zone, Ctrl+Alt+Left/Right switches layout.
@@ -161,6 +171,12 @@ namespace {
 // Settings
 // ---------------------------------------------------------------------------
 
+enum class Activation {
+    Always,
+    HoldShift,
+    SkipShift,
+};
+
 struct Settings {
     std::wstring layouts = L"[2x2] grid:2x2";
     int gap = 8;
@@ -169,6 +185,7 @@ struct Settings {
     COLORREF color = RGB(0x4f, 0x9c, 0xf0);
     COLORREF highlight = RGB(0xbc, 0xdc, 0xff);
     bool dragToZone = true;
+    Activation activation = Activation::Always;
     bool hotkeys = true;
     std::vector<std::wstring> excluded;
 };
@@ -250,6 +267,13 @@ void LoadSettings() {
         s.highlight = h;
 
     s.dragToZone = Wh_GetIntSetting(L"dragToZone") != 0;
+
+    std::wstring activation = ToLower(Trim(GetStringSetting(L"activation")));
+    if (activation == L"hold-shift")
+        s.activation = Activation::HoldShift;
+    else if (activation == L"skip-shift")
+        s.activation = Activation::SkipShift;
+
     s.hotkeys = Wh_GetIntSetting(L"hotkeys") != 0;
 
     for (const std::wstring& name : Split(GetStringSetting(L"excludedApps"), L",;\r\n"))
@@ -460,6 +484,8 @@ class Overlay {
     }
 
     HWND Hwnd() const { return hwnd_; }
+
+    bool Visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
 
     void Show(const RECT& target,
               const std::vector<RECT>& zones,
@@ -696,6 +722,20 @@ void UpdateOverlay(POINT cursor) {
     g_overlay.Show(g_drag.monitorRect, g_drag.zones, hot);
 }
 
+// Whether the zones are wanted right now. Read once per tick and again on the
+// drop, so pressing or releasing Shift mid-drag takes effect immediately.
+bool WantsSnap() {
+    switch (g_settings.activation) {
+        case Activation::HoldShift:
+            return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        case Activation::SkipShift:
+            return (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0;
+        case Activation::Always:
+        default:
+            return true;
+    }
+}
+
 void EndDrag(bool snap) {
     KillTimer(g_msgWindow, kTimerDrag);
     g_overlay.Hide();
@@ -763,7 +803,7 @@ void OnMoveStart(HWND hwnd) {
 void OnMoveEnd(HWND hwnd) {
     if (!g_drag.active || hwnd != g_drag.hwnd)
         return;
-    EndDrag(true);
+    EndDrag(WantsSnap());
 }
 
 void OnTick() {
@@ -800,6 +840,15 @@ void OnTick() {
             g_drag.startMonitor = monitor;
             g_drag.startRect = rect;
         }
+    }
+
+    if (!WantsSnap()) {
+        // Shift (or its release) switched the zones off mid-drag.
+        if (g_overlay.Visible()) {
+            g_overlay.Hide();
+            g_drag.hot = -1;
+        }
+        return;
     }
 
     POINT cursor;

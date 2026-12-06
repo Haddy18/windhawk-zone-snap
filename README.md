@@ -92,11 +92,17 @@ Polish, …).
 | `opacity` | overlay transparency, 0–100 |
 | `color` / `highlightColor` | `#RRGGBB` fill and fill-under-cursor |
 | `dragToZone` | snap on drop (turn off to keep only the hotkeys) |
+| `activation` | `always`, `hold-shift` (zones only while Shift is held) or `skip-shift` (zones unless Shift is held) |
 | `hotkeys` | register `Ctrl+Alt+…` |
 | `excludedApps` | comma-separated process names never snapped, `Taskmgr.exe, devenv.exe` |
 
 Changes apply while the mod runs: the settings callback reloads them and
 re-registers the hotkeys.
+
+The `activation` setting is there because the zones cover the whole work area:
+with `hold-shift`, a drag moves the window normally and the zones appear only
+while you hold Shift, so you can still park a window anywhere. Shift is checked
+on every tick, so pressing or releasing it mid-drag works both ways.
 
 The overlay, the drag detection and the placement are evaluated on the monitor
 the cursor is on: the same active layout is applied to every monitor's work
