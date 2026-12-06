@@ -90,8 +90,7 @@ layouts where AltGr arrives as Ctrl+Alt (German, French, Polish, …).
 - **Gap** / **Outer gap**: pixels between zones and between zones and the
   monitor's work area.
 - **Opacity** / **Color** / **Highlight color**: the overlay.
-- **Excluded apps**: process names, comma or newline separated
-  (`Taskmgr.exe, devenv.exe`).
+- **Excluded apps**: comma-separated process names (`Taskmgr.exe, devenv.exe`).
 
 ## What it does not do (yet)
 
@@ -177,10 +176,10 @@ struct Settings {
 Settings g_settings;
 
 std::wstring GetStringSetting(PCWSTR name) {
+    // Wh_GetStringSetting always returns a string, never NULL.
     PCWSTR value = Wh_GetStringSetting(name);
-    std::wstring result = value ? value : L"";
-    if (value)
-        Wh_FreeStringSetting(value);
+    std::wstring result = value;
+    Wh_FreeStringSetting(value);
     return result;
 }
 
@@ -503,6 +502,9 @@ class Overlay {
     void Hide() {
         if (hwnd_)
             ShowWindow(hwnd_, SW_HIDE);
+        // The mod sits idle most of the time; a full-monitor surface is tens
+        // of megabytes, and EnsureSurface builds it again on the next drag.
+        DestroySurface();
     }
 
    private:
@@ -595,6 +597,9 @@ struct DragState {
     bool canceled = false;
     HWND hwnd = nullptr;
     RECT startRect = {};
+    // The monitor the size baseline belongs to: a DPI change on another
+    // monitor resizes the window without it being a resize.
+    HMONITOR startMonitor = nullptr;
     RECT monitorRect = {};
     std::vector<RECT> zones;
     int hot = -1;
@@ -737,6 +742,7 @@ void OnMoveStart(HWND hwnd) {
 
     if (!GetWindowRect(hwnd, &g_drag.startRect))
         return;
+    g_drag.startMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
 
     g_drag.active = true;
     g_drag.canceled = false;
@@ -770,11 +776,22 @@ void OnTick() {
 
     RECT rect;
     if (GetWindowRect(g_drag.hwnd, &rect)) {
-        // Being resized instead of moved: leave it alone.
-        if (rect.right - rect.left != g_drag.startRect.right - g_drag.startRect.left ||
-            rect.bottom - rect.top != g_drag.startRect.bottom - g_drag.startRect.top) {
-            EndDrag(false);
-            return;
+        bool resized =
+            rect.right - rect.left != g_drag.startRect.right - g_drag.startRect.left ||
+            rect.bottom - rect.top != g_drag.startRect.bottom - g_drag.startRect.top;
+        if (resized) {
+            // Crossed to a monitor with another scale factor: Windows resizes
+            // the window for the new DPI mid-drag, so the baseline follows
+            // instead of the drag being treated as a resize.
+            HMONITOR monitor =
+                MonitorFromWindow(g_drag.hwnd, MONITOR_DEFAULTTONEAREST);
+            if (monitor == g_drag.startMonitor) {
+                // Being resized instead of moved: leave it alone.
+                EndDrag(false);
+                return;
+            }
+            g_drag.startMonitor = monitor;
+            g_drag.startRect = rect;
         }
     }
 
