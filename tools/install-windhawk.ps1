@@ -14,7 +14,11 @@ param(
     [Parameter(Mandatory = $true)][string]$DllPath,
     [string]$ModId = 'zone-snap',
     [string]$Version = '0.1.0',
-    [string]$Include = 'windhawk.exe'
+    [string]$Include = 'windhawk.exe',
+    # The source Windhawk shows in its editor defaults to the repository's file.
+    [string]$SourcePath = '',
+    # Forces the layouts setting (the first layout is the active one).
+    [string]$Layouts = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,7 +57,10 @@ Write-Log "DLL -> $modsDir\$libraryName"
 
 # 2) The source, so Windhawk shows it as an editable local mod.
 New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) "zone-snap.wh.cpp"
+if ([string]::IsNullOrEmpty($SourcePath)) {
+    $SourcePath = Join-Path (Split-Path -Parent $PSScriptRoot) "zone-snap.wh.cpp"
+}
+$source = $SourcePath
 if (Test-Path $source) {
     Copy-Item $source (Join-Path $sourceDir "$key.wh.cpp") -Force
     Write-Log "source -> $sourceDir\$key.wh.cpp"
@@ -93,6 +100,10 @@ foreach ($name in $intDefaults.Keys) {
     if (-not (Get-ItemProperty -Path $settings -Name $name -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $settings -Name $name -PropertyType DWord -Value $intDefaults[$name] -Force | Out-Null
     }
+}
+if (-not [string]::IsNullOrEmpty($Layouts)) {
+    New-ItemProperty -Path $settings -Name layouts -PropertyType String -Value $Layouts -Force | Out-Null
+    Write-Log "layouts -> $Layouts"
 }
 Write-Log 'default settings written'
 
