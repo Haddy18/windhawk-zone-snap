@@ -1,5 +1,7 @@
 # Zone Snap
 
+![Dragging a window into a zone](docs/zone-snap.gif)
+
 A Windhawk mod that does the part of PowerToys' **FancyZones** most people
 actually use: drag a window, a translucent overlay shows the layout's zones,
 drop it and the window snaps into the zone under the cursor. It is one C++ file

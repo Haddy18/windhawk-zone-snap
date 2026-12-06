@@ -20,6 +20,8 @@
 /*
 # Zone Snap
 
+![Dragging a window into a zone](https://raw.githubusercontent.com/Haddy18/windhawk-zone-snap/main/docs/zone-snap.gif)
+
 A small replacement for the part of PowerToys' **FancyZones** that matters:
 windows snap into zones when you drop them there.
 
