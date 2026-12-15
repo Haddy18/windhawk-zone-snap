@@ -47,7 +47,7 @@ $outPath = & $fwd $out
     "-I`"$includeDir`"", '-include', 'windhawk_api.h',
     '-Wno-pragma-pack', '-O2',
     '-shared', "-o`"$outPath`"", "`"$srcPath`"",
-    "-L`"$libPath`"", '-lwindhawk', '-lgdi32', '-luser32'
+    "-L`"$libPath`"", '-lwindhawk', '-lgdi32', '-luser32', '-ldwmapi'
 ) | Set-Content -Path $rsp -Encoding ASCII
 
 & $clang "@$rsp"

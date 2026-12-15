@@ -31,7 +31,7 @@ $fwd = { param($p) $p -replace '\\', '/' }
     '-Wno-pragma-pack', '-Wno-pragma-system-header-outside-header',
     # -static keeps the test runnable without the compiler's runtime DLLs.
     '-static', "-o`"$(& $fwd $exe)`"", "`"$(& $fwd $source)`"",
-    '-lshell32', '-luser32', '-lgdi32'
+    '-lshell32', '-luser32', '-lgdi32', '-ldwmapi'
 ) | Set-Content -Path $rsp -Encoding ASCII
 
 & $clang "@$rsp"
