@@ -2,7 +2,7 @@
 // @id              zone-snap
 // @name            Zone Snap
 // @description     Drag a window onto a zone of a configurable layout and it snaps there, FancyZones style.
-// @version         0.1.0
+// @version         0.1.1
 // @author          Haddy18
 // @github          https://github.com/Haddy18
 // @license         MIT
