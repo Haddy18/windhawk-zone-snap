@@ -662,6 +662,7 @@ struct DragState {
     RECT workRect = {};
     std::vector<RECT> zones;
     int hot = -1;
+    bool moved = false;
 };
 
 DragState g_drag;
@@ -674,7 +675,6 @@ HWND g_displayWatcher = nullptr;
 HWINEVENTHOOK g_eventHook = nullptr;
 DWORD g_workerThreadId = 0;
 HANDLE g_workerThread = nullptr;
-DWORD g_parentProcessId = 0;
 
 bool IsExcluded(HWND hwnd) {
     if (g_settings.excluded.empty())
@@ -859,11 +859,6 @@ void OnMoveStart(HWND hwnd) {
         return;
     if (g_layouts.empty())
         return;
-    // Explorer's Windows 11 frame can report a child window; the top-level
-    // window is the one that moves.
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    if (root)
-        hwnd = root;
     if (!IsSnappable(hwnd))
         return;
 
@@ -875,6 +870,7 @@ void OnMoveStart(HWND hwnd) {
     g_drag.canceled = false;
     g_drag.hwnd = hwnd;
     g_drag.hot = -1;
+    g_drag.moved = false;
     g_drag.zones.clear();
     g_drag.monitorRect = RECT{};
     g_drag.workRect = RECT{};
@@ -882,11 +878,6 @@ void OnMoveStart(HWND hwnd) {
 }
 
 void OnMoveEnd(HWND hwnd) {
-    if (!hwnd)
-        return;
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    if (root)
-        hwnd = root;
     if (!g_drag.active || hwnd != g_drag.hwnd)
         return;
     EndDrag(WantsSnap());
@@ -909,6 +900,9 @@ void OnTick() {
 
     RECT rect;
     if (GetWindowRect(g_drag.hwnd, &rect)) {
+        if (rect.left != g_drag.startRect.left ||
+            rect.top != g_drag.startRect.top)
+            g_drag.moved = true;
         bool resized =
             rect.right - rect.left != g_drag.startRect.right - g_drag.startRect.left ||
             rect.bottom - rect.top != g_drag.startRect.bottom - g_drag.startRect.top;
@@ -936,6 +930,12 @@ void OnTick() {
         }
         return;
     }
+
+    // A child window (or an MDI document) can have its own move loop while
+    // the top-level window stays put: the zones only appear once the
+    // top-level window has really moved.
+    if (!g_drag.moved)
+        return;
 
     POINT cursor;
     if (GetCursorPos(&cursor))
@@ -1061,12 +1061,10 @@ void OnDisplayChange() {
     Wh_Log(L"display change: resetting");
     EndDrag(false);
     g_pendingHwnd = nullptr;
-    g_drag = DragState();
     // A layered window can stop painting after a mode change, and the hook can
     // stop delivering events: rebuild both instead of waiting for a restart.
     g_overlay.Reset();
     InstallEventHook();
-    RegisterHotkeys();
 }
 
 LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1107,10 +1105,7 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 }
 
-DWORD WINAPI ParentWatchThread(LPVOID);
-
 DWORD WINAPI WorkerThread(LPVOID) {
-    g_workerThreadId = GetCurrentThreadId();
     WNDCLASSEXW wc = {sizeof(wc)};
     wc.lpfnWndProc = MsgProc;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -1127,13 +1122,6 @@ DWORD WINAPI WorkerThread(LPVOID) {
     CreateDisplayWatcher();
     InstallEventHook();
     RegisterHotkeys();
-
-    if (g_parentProcessId) {
-        HANDLE watch =
-            CreateThread(nullptr, 0, ParentWatchThread, nullptr, 0, nullptr);
-        if (watch)
-            CloseHandle(watch);
-    }
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
@@ -1152,19 +1140,6 @@ DWORD WINAPI WorkerThread(LPVOID) {
     UnregisterHotkeys();
     g_overlay.Reset();
     return 0;
-}
-
-// The child process ends with the windhawk.exe that started it, even when
-// that process is killed without calling Wh_ModUninit.
-DWORD WINAPI ParentWatchThread(LPVOID) {
-    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, g_parentProcessId);
-    if (parent) {
-        WaitForSingleObject(parent, INFINITE);
-        CloseHandle(parent);
-    }
-    PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0);
-    Sleep(200);
-    ExitProcess(0);
 }
 
 }  // namespace
@@ -1219,8 +1194,6 @@ void WhTool_ModSettingsChanged() {
 
 bool g_isToolModProcessLauncher;
 HANDLE g_toolModProcessMutex;
-HANDLE g_toolProcess;
-HANDLE g_toolJob;
 
 void WINAPI EntryPoint_Hook() {
     Wh_Log(L">");
@@ -1263,11 +1236,6 @@ BOOL Wh_ModInit() {
         }
     }
 
-    for (int i = 1; i + 1 < argc; i++) {
-        if (wcscmp(argv[i], L"-parent-pid") == 0)
-            g_parentProcessId = wcstoul(argv[i + 1], nullptr, 10);
-    }
-
     LocalFree(argv);
 
     if (isExcluded) {
@@ -1283,29 +1251,8 @@ BOOL Wh_ModInit() {
         }
 
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
-            // A previous instance is still alive (an older version did not
-            // stop its process when the mod was turned off). Stop it and take
-            // the mutex over, so toggling the mod always starts fresh.
-            HWND oldWindow = FindWindowExW(HWND_MESSAGE, nullptr,
-                                           L"ZoneSnap_Message", L"Zone Snap");
-            DWORD oldPid = 0;
-            if (oldWindow)
-                GetWindowThreadProcessId(oldWindow, &oldPid);
-            if (oldPid && oldPid != GetCurrentProcessId()) {
-                Wh_Log(L"Stopping stale tool mod process %lu", oldPid);
-                HANDLE old = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE,
-                                         FALSE, oldPid);
-                if (old) {
-                    TerminateProcess(old, 0);
-                    WaitForSingleObject(old, 2000);
-                    CloseHandle(old);
-                }
-            }
-            if (WaitForSingleObject(g_toolModProcessMutex, 2000) !=
-                WAIT_OBJECT_0) {
-                Wh_Log(L"Tool mod already running (%s)", WH_MOD_ID);
-                ExitProcess(1);
-            }
+            Wh_Log(L"Tool mod already running (%s)", WH_MOD_ID);
+            ExitProcess(1);
         }
 
         if (!WhTool_ModInit()) {
@@ -1346,9 +1293,11 @@ void Wh_ModAfterInit() {
             return;
     }
 
-    WCHAR commandLine[MAX_PATH + 128];
-    swprintf_s(commandLine, L"\"%s\" -tool-mod \"%s\" -parent-pid %lu",
-               currentProcessPath, WH_MOD_ID, GetCurrentProcessId());
+    WCHAR
+    commandLine[MAX_PATH + 2 +
+                (sizeof(L" -tool-mod \"" WH_MOD_ID "\"") / sizeof(WCHAR)) - 1];
+    swprintf_s(commandLine, L"\"%s\" -tool-mod \"%s\"", currentProcessPath,
+               WH_MOD_ID);
 
     HMODULE kernelModule = GetModuleHandle(L"kernelbase.dll");
     if (!kernelModule) {
@@ -1387,22 +1336,8 @@ void Wh_ModAfterInit() {
         return;
     }
 
+    CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    g_toolProcess = pi.hProcess;
-    // Kill the child with this process, so disabling the mod or a crash of
-    // windhawk.exe cannot leave a stale tool-mod process behind.
-    g_toolJob = CreateJobObjectW(nullptr, nullptr);
-    if (g_toolJob) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job = {};
-        job.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(g_toolJob,
-                                     JobObjectExtendedLimitInformation, &job,
-                                     sizeof(job)) ||
-            !AssignProcessToJobObject(g_toolJob, g_toolProcess)) {
-            Wh_Log(L"job object setup failed: %d", (int)GetLastError());
-        }
-    }
 }
 
 void Wh_ModSettingsChanged() {
@@ -1415,18 +1350,6 @@ void Wh_ModSettingsChanged() {
 
 void Wh_ModUninit() {
     if (g_isToolModProcessLauncher) {
-        // Turning the mod off has to end its process; otherwise turning it
-        // back on can only find the old process and exit.
-        if (g_toolProcess) {
-            TerminateProcess(g_toolProcess, 0);
-            WaitForSingleObject(g_toolProcess, 2000);
-            CloseHandle(g_toolProcess);
-            g_toolProcess = nullptr;
-        }
-        if (g_toolJob) {
-            CloseHandle(g_toolJob);
-            g_toolJob = nullptr;
-        }
         return;
     }
 
