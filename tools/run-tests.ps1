@@ -26,12 +26,12 @@ $fwd = { param($p) $p -replace '\\', '/' }
     '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
     '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
     '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_EDITING',
-    '-DWH_MOD_ID=L\"zone-snap\"', '-DWH_MOD_VERSION=L\"0.1.0\"',
+    '-DWH_MOD_ID=L\"zone-snap\"', '-DWH_MOD_VERSION=L\"0.2.2\"',
     "-I`"$(& $fwd (Join-Path $compiler 'include'))`"", '-include', 'windhawk_api.h',
     '-Wno-pragma-pack', '-Wno-pragma-system-header-outside-header',
     # -static keeps the test runnable without the compiler's runtime DLLs.
     '-static', "-o`"$(& $fwd $exe)`"", "`"$(& $fwd $source)`"",
-    '-lshell32', '-luser32', '-lgdi32', '-ldwmapi'
+    '-lshell32', '-luser32', '-lgdi32', '-ldwmapi', '-lsetupapi', '-ladvapi32', '-luuid'
 ) | Set-Content -Path $rsp -Encoding ASCII
 
 & $clang "@$rsp"

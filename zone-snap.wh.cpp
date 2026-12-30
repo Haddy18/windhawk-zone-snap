@@ -1,13 +1,13 @@
 // ==WindhawkMod==
 // @id              zone-snap
 // @name            Zone Snap
-// @description     Drag a window onto a zone of a configurable layout and it snaps there, FancyZones style.
-// @version         0.1.2
+// @description     Drag windows into zones, with independent layouts for each monitor.
+// @version         0.2.2
 // @author          Haddy18
 // @github          https://github.com/Haddy18
 // @license         MIT
 // @include         windhawk.exe
-// @compilerOptions -lgdi32 -luser32 -ldwmapi
+// @compilerOptions -lgdi32 -luser32 -ldwmapi -lsetupapi -ladvapi32 -luuid
 // ==/WindhawkMod==
 
 // Released under the MIT license.
@@ -58,6 +58,27 @@ Example:
 [2x2] grid:2x2; [Editor] cols:70,30; [Three] cols:33,34,33
 ```
 
+## Multiple monitors
+
+Move the pointer to a monitor and press `Ctrl+Alt+Left` or `Ctrl+Alt+Right`
+to change just that screen. Each screen remembers its selection across
+restarts. Dragging across screens switches the overlay to the destination
+monitor's layout. Turn on **Share one layout across monitors** for the
+original behavior.
+
+By default all monitors have the same choices. To set a different list or
+use a fixed layout without hotkeys, add an entry under **Monitor layouts**.
+Select the monitor and enter e.g. `[Left] cols:2; [Stack] rows:2`. A list
+with just one layout locks that screen to it.
+
+Requires Windhawk 2.0 or later. The picker shows the model, serial suffix and resolution.
+The layout follows the monitor's manufacturer and text serial when available.
+Screens with missing or duplicate serials use the Windows device path.
+Moving a screen in Windows display settings keeps its layout.
+
+Configured screens stay in the picker as **Disconnected** while unplugged.
+Their rules and last selected layouts are available again when they reconnect.
+
 ## Hotkeys (optional)
 
 Registered by the mod's own process, so they work on the focused window of
@@ -65,10 +86,10 @@ any app. The digits are the **numpad** ones, with NumLock on: a global
 `Ctrl+Alt+<top-row digit>` would take AltGr+digit away from every app on the
 layouts where AltGr arrives as Ctrl+Alt (German, French, Polish, …).
 
-- `Ctrl+Alt+Numpad 1` … `9`: move the focused window to zone 1…9 of the
-  active layout.
-- `Ctrl+Alt+Left` / `Ctrl+Alt+Right`: previous / next layout. The choice is
-  remembered.
+- `Ctrl+Alt+Numpad 1` … `9`: move the focused window to zone 1…9 on its
+  own monitor.
+- `Ctrl+Alt+Left` / `Ctrl+Alt+Right`: previous / next layout on the monitor
+  under the pointer.
 
 ## Similar mods
 
@@ -98,8 +119,7 @@ layouts where AltGr arrives as Ctrl+Alt (German, French, Polish, …).
 ## What it does not do (yet)
 
 Compared to FancyZones: no visual layout editor (layouts are text), no custom
-canvas, no spanning a window across two zones, no per-monitor layout memory
-(one layout is active at a time, for every monitor), no "restore the original
+canvas, no spanning a window across two zones, no "restore the original
 size when dragged out", no zone numbers drawn on the overlay, and a window is
 never snapped while it is being *resized* (that gesture is ignored).
 
@@ -115,7 +135,20 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 /*
 - layouts: "[2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33"
   $name: Layouts
-  $description: Layouts separated by ';'. Each one is an optional [name] plus grid:RxC, cols:w1,w2,... or rows:h1,h2,...
+  $description: Default list separated by ';'. Each entry is an optional [name] plus grid:3x2, cols:70,30 or rows:2.
+- sharedLayout: false
+  $name: Share one layout across monitors
+  $description: Use the original global selection and ignore monitor-specific lists.
+- monitorLayouts:
+    - - monitor: ""
+        $name: Monitor
+        $description: Choose a monitor by model and serial suffix. Saved monitors are marked Disconnected while unplugged.
+        $dynamicSelect: true
+      - layouts: ""
+        $name: Layouts for this monitor
+        $description: Use the same syntax as Layouts. A single choice fixes this monitor's layout.
+  $name: Monitor layouts
+  $description: Optional. Other screens cycle independently through the default list.
 - gap: 8
   $name: Gap between zones (px)
   $description: Empty space between two neighbouring zones.
@@ -143,7 +176,7 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
     - skip-shift: Except while Shift is held
 - hotkeys: true
   $name: Enable hotkeys
-  $description: Ctrl+Alt+Numpad 1..9 (NumLock on) moves the focused window to a zone, Ctrl+Alt+Left/Right switches layout.
+  $description: Ctrl+Alt+Numpad 1..9 moves the focused window to a zone. Ctrl+Alt+Left/Right changes the layout under the pointer.
 - excludedApps: ""
   $name: Excluded apps
   $description: Process names (Taskmgr.exe, devenv.exe) that are never snapped, comma separated.
@@ -154,6 +187,8 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <setupapi.h>
+#include <devguid.h>
 #include <windhawk_api.h>
 
 #include <algorithm>
@@ -163,7 +198,9 @@ it, and if that changes the window size mid-drag the mod cancels its overlay.
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -180,6 +217,8 @@ enum class Activation {
 
 struct Settings {
     std::wstring layouts = L"[2x2] grid:2x2";
+    bool sharedLayout = false;
+    std::map<std::wstring, std::wstring> monitorLayouts;
     int gap = 8;
     int outerGap = 8;
     int opacity = 35;
@@ -256,6 +295,18 @@ void LoadSettings() {
     if (!Trim(layouts).empty())
         s.layouts = layouts;
 
+    s.sharedLayout = Wh_GetIntSetting(L"sharedLayout") != 0;
+    for (int i = 0; ; ++i) {
+        std::wstring key = L"monitorLayouts[" + std::to_wstring(i) + L"].";
+        auto id = ToLower(Trim(GetStringSetting((key + L"monitor").c_str())));
+        auto list = Trim(GetStringSetting((key + L"layouts").c_str()));
+        if (id.empty() && list.empty())
+            break;
+        // Accept only hardware IDs and normalized Windows interface paths.
+        if (id.starts_with(L"edid-") || id.starts_with(L"__?_"))
+            s.monitorLayouts[id] = list;
+    }
+
     s.gap = std::clamp(Wh_GetIntSetting(L"gap"), 0, 200);
     s.outerGap = std::clamp(Wh_GetIntSetting(L"outerGap"), 0, 200);
     s.opacity = std::clamp(Wh_GetIntSetting(L"opacity"), 0, 100);
@@ -289,12 +340,34 @@ void LoadSettings() {
 
 struct Layout {
     std::wstring name;
+    std::wstring spec;  // Restore the same choice after the list is reordered.
     std::vector<double> cols;  // normalized widths, left to right
     std::vector<double> rows;  // normalized heights, top to bottom
 };
 
-std::vector<Layout> g_layouts;
-int g_activeLayout = 0;
+struct LayoutState {
+    std::vector<Layout> layouts;
+    int active = 0;
+    std::wstring storageKey;  // Empty for shared or unidentified screens.
+
+    const Layout& Current() const { return layouts[active]; }
+
+    void Cycle(int delta) {
+        int count = (int)layouts.size();
+        active = (active + delta + count) % count;
+        if (storageKey.empty() && !g_settings.sharedLayout)
+            return;  // No persistent identity. Keep this choice in memory only.
+        bool saved = storageKey.empty()
+                         ? Wh_SetIntValue(L"activeLayout", active)
+                         : Wh_SetStringValue(storageKey.c_str(), Current().spec.c_str());
+        if (!saved)
+            Wh_Log(L"failed to save layout: %s", Current().name.c_str());
+    }
+};
+
+LayoutState g_defaultLayout;
+// HMONITOR is only valid for the current display topology.
+std::map<HMONITOR, LayoutState> g_monitorLayouts;
 
 bool ParseWeights(const std::wstring& text, std::vector<double>* out) {
     out->clear();
@@ -330,6 +403,7 @@ bool ParseLayoutSpec(std::wstring spec, Layout* layout) {
     spec = Trim(spec);
     if (spec.empty())
         return false;
+    layout->spec = spec;
 
     if (spec[0] == L'[') {
         size_t close = spec.find(L']');
@@ -373,34 +447,313 @@ bool ParseLayoutSpec(std::wstring spec, Layout* layout) {
     return true;
 }
 
-void LoadLayouts() {
-    g_layouts.clear();
-    for (const std::wstring& spec : Split(g_settings.layouts, L";\r\n")) {
+std::vector<Layout> ParseLayouts(const std::wstring& list) {
+    std::vector<Layout> layouts;
+    for (const std::wstring& spec : Split(list, L";\r\n")) {
         Layout layout;
         if (ParseLayoutSpec(spec, &layout))
-            g_layouts.push_back(layout);
+            layouts.push_back(std::move(layout));
         else
             Wh_Log(L"invalid layout: %s", spec.c_str());
     }
-    if (g_layouts.empty()) {
+    return layouts;
+}
+
+void LoadLayouts() {
+    g_monitorLayouts.clear();
+    auto& state = g_defaultLayout;
+    state.layouts = ParseLayouts(g_settings.layouts);
+    if (state.layouts.empty()) {
         Layout fallback;
-        fallback.name = L"2x2";
-        fallback.cols.assign(2, 0.5);
-        fallback.rows.assign(2, 0.5);
-        g_layouts.push_back(fallback);
+        ParseLayoutSpec(L"grid:2x2", &fallback);
+        state.layouts.push_back(fallback);
         Wh_Log(L"no valid layout, using 2x2");
     }
 
-    int saved = Wh_GetIntValue(L"activeLayout", 0);
-    if (saved < 0 || saved >= (int)g_layouts.size())
-        saved = 0;
-    g_activeLayout = saved;
+    // Upgrade existing users without changing their initial layout.
+    state.active = Wh_GetIntValue(L"activeLayout", 0);
+    if (state.active < 0 || state.active >= (int)state.layouts.size())
+        state.active = 0;
 }
 
-const Layout& ActiveLayout() {
-    if (g_activeLayout < 0 || g_activeLayout >= (int)g_layouts.size())
-        g_activeLayout = 0;
-    return g_layouts[g_activeLayout];
+struct Panel {
+    std::wstring model, serial, id;
+};
+
+Panel ParseEdid(const BYTE* bytes, size_t length) {
+    constexpr BYTE header[] = {0, 255, 255, 255, 255, 255, 255, 0};
+    if (length < 128 || memcmp(bytes, header, sizeof(header)) != 0)
+        return {};
+    BYTE checksum = 0;
+    for (int i = 0; i < 128; ++i)
+        checksum += bytes[i];
+    if (checksum)
+        return {};
+
+    // The four base-block descriptors may contain the model and a text
+    // serial. Some panels report the same numeric serial on every unit.
+    Panel panel;
+    for (int offset = 54; offset <= 108; offset += 18) {
+        auto d = bytes + offset;
+        if (d[0] || d[1] || d[2] || (d[3] != 0xfc && d[3] != 0xff))
+            continue;
+        std::wstring text;
+        for (int i = 5; i < 18 && d[i] >= 32 && d[i] <= 126; ++i)
+            text += d[i];
+        (d[3] == 0xfc ? panel.model : panel.serial) = Trim(text);
+    }
+    auto serial = ToLower(panel.serial);
+    if (serial.find_first_not_of(L"0 -") == std::wstring::npos ||
+        serial == L"unknown" || serial == L"n/a" || serial == L"none") {
+        panel.serial.clear();
+        return panel;
+    }
+    // A monitor can advertise different product codes on different inputs.
+    // Keep only manufacturer and serial in the key. Encode punctuation so
+    // the key is safe in Windhawk storage and settings.
+    panel.id = L"edid-" + std::to_wstring(bytes[8] * 256 + bytes[9]) + L"-";
+    for (wchar_t c : serial) {
+        if (iswalnum(c))
+            panel.id += c;
+        else
+            panel.id += L"_" + std::to_wstring(c) + L"_";
+    }
+    return panel;
+}
+
+Panel ReadPanel(HDEVINFO set, SP_DEVINFO_DATA& dev) {
+    HKEY key = SetupDiOpenDevRegKey(set, &dev, DICS_FLAG_GLOBAL, 0,
+                                    DIREG_DEV, KEY_QUERY_VALUE);
+    if (key == INVALID_HANDLE_VALUE)
+        return {};
+    BYTE edid[128 * 256];  // Base block and up to 255 extensions.
+    DWORD size = sizeof(edid);
+    auto result = RegGetValueW(key, nullptr, L"EDID", RRF_RT_REG_BINARY,
+                               nullptr, edid, &size);
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS ? ParseEdid(edid, size) : Panel{};
+}
+
+Panel ReadPanel(PCWSTR interfacePath) {
+    HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+    if (set == INVALID_HANDLE_VALUE)
+        return {};
+    SP_DEVICE_INTERFACE_DATA iface{sizeof(iface)};
+    SP_DEVINFO_DATA dev{sizeof(dev)};
+    Panel panel;
+    if (SetupDiOpenDeviceInterfaceW(set, interfacePath, 0, &iface)) {
+        // The size query also fills the device info, even without a path buffer.
+        DWORD required = 0;
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &iface, nullptr, 0,
+                                              &required, &dev) &&
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+            panel = ReadPanel(set, dev);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return panel;
+}
+
+std::wstring PathId(std::wstring id) {
+    std::replace(id.begin(), id.end(), L'\\', L'_');
+    return ToLower(id);
+}
+
+struct Monitor {
+    std::wstring id, pathId, label, details;
+};
+using Monitors = std::map<HMONITOR, Monitor>;
+Monitors g_monitors;
+
+std::wstring PanelName(const Panel& panel) {
+    std::wstring label = panel.model.empty() ? L"Monitor" : panel.model;
+    if (!panel.serial.empty()) {
+        size_t n = panel.serial.size();
+        label += L"  #" + panel.serial.substr(n > 4 ? n - 4 : 0);
+    }
+    return label;
+}
+
+Monitor DescribeMonitor(const Panel& panel, const std::wstring& path,
+                        const RECT& bounds, bool primary) {
+    std::wstring details = L"  " + std::to_wstring(bounds.right - bounds.left) +
+                           L" x " + std::to_wstring(bounds.bottom - bounds.top);
+    if (primary)
+        details += L"  Primary";
+    return {panel.id, PathId(path), PanelName(panel), details};
+}
+
+BOOL CALLBACK CollectMonitorOption(HMONITOR monitor, HDC, LPRECT, LPARAM param) {
+    MONITORINFOEXW info{sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info))
+        return TRUE;
+    Panel panel;
+    std::wstring path;
+    DISPLAY_DEVICEW dd{sizeof(dd)};
+    for (DWORD i = 0; EnumDisplayDevicesW(info.szDevice, i, &dd,
+                                          EDD_GET_DEVICE_INTERFACE_NAME); ++i) {
+        if ((dd.StateFlags & DISPLAY_DEVICE_ACTIVE) && dd.DeviceID[0]) {
+            path = dd.DeviceID;
+            panel = ReadPanel(dd.DeviceID);
+            break;
+        }
+    }
+    auto& monitors = *reinterpret_cast<Monitors*>(param);
+    monitors[monitor] = DescribeMonitor(
+        panel, path, info.rcMonitor, info.dwFlags & MONITORINFOF_PRIMARY);
+    return TRUE;
+}
+
+std::wstring ShortTag(const std::wstring& id) {
+    // A short, stable hint for otherwise identical labels, never a storage key.
+    uint32_t tag = 0;
+    for (wchar_t c : id)
+        tag = tag * 31 + c;
+    wchar_t text[16];
+    swprintf_s(text, L"  [%06X]", (unsigned)(tag & 0xffffff));
+    return text;
+}
+
+void ResolveMonitorIds(Monitors& monitors) {
+    std::map<std::wstring, int> counts, labels;
+    for (const auto& [handle, m] : monitors) {
+        ++counts[m.id];
+        ++labels[m.label];
+    }
+    // Remember ambiguous serials even after one panel is disconnected.
+    for (const auto& [id, count] : counts) {
+        if (!id.empty() && count > 1)
+            Wh_SetIntValue((L"duplicateSerial." + id).c_str(), 1);
+    }
+    for (auto& [handle, m] : monitors) {
+        if (m.id.empty() || counts[m.id] > 1 ||
+            Wh_GetIntValue((L"duplicateSerial." + m.id).c_str(), 0))
+            m.id = m.pathId;
+        if (!m.id.empty() && labels[m.label] > 1)
+            m.label += ShortTag(m.id);
+    }
+}
+
+using MonitorLabels = std::map<std::wstring, std::wstring>;
+
+// After upgrading while undocked, a configured screen may have no cached
+// label yet. Look up only its hardware ID among Windows' installed monitors.
+MonitorLabels InstalledPanelNames() {
+    MonitorLabels names;
+    HDEVINFO set = SetupDiGetClassDevsW(&GUID_DEVCLASS_MONITOR, nullptr, nullptr, 0);
+    if (set == INVALID_HANDLE_VALUE)
+        return names;
+    SP_DEVINFO_DATA dev{sizeof(dev)};
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev); ++i) {
+        auto panel = ReadPanel(set, dev);
+        if (!panel.id.empty() && g_settings.monitorLayouts.contains(panel.id))
+            names[panel.id] = PanelName(panel);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return names;
+}
+
+void PublishMonitorOptions() {
+    constexpr PCWSTR path = L"monitorLayouts.monitor";
+    MonitorLabels options;
+    for (const auto& [handle, m] : g_monitors) {
+        if (m.id.empty())
+            continue;
+        options[m.id] = m.label + m.details;
+        // A rule saved by interface path can still refer to a connected panel.
+        if (m.id != m.pathId && g_settings.monitorLayouts.contains(m.pathId)) {
+            options[m.pathId] = m.label + L"  (Device path)";
+            Wh_SetStringValue((L"monitorName." + m.pathId).c_str(), m.label.c_str());
+        }
+        if (g_settings.monitorLayouts.contains(m.id))
+            Wh_SetStringValue((L"monitorName." + m.id).c_str(), m.label.c_str());
+    }
+
+    MonitorLabels installed;
+    bool checkedInstalled = false;
+    for (const auto& [id, layouts] : g_settings.monitorLayouts) {
+        if (options.contains(id))
+            continue;
+        auto key = L"monitorName." + id;
+        wchar_t cached[128]{};
+        Wh_GetStringValue(key.c_str(), cached, ARRAYSIZE(cached));
+        std::wstring label = cached;
+        if (label.empty() && id.starts_with(L"edid-")) {
+            if (!checkedInstalled) {
+                installed = InstalledPanelNames();
+                checkedInstalled = true;
+            }
+            if (auto it = installed.find(id); it != installed.end()) {
+                label = it->second;
+                Wh_SetStringValue(key.c_str(), label.c_str());
+            }
+        }
+        if (label.empty())
+            label = L"Monitor" + ShortTag(id);
+        options[id] = label + L"  (Disconnected)";
+    }
+
+    Wh_ClearDynamicSelectOptions(path);
+    for (const auto& [id, label] : options)
+        Wh_SetDynamicSelectOption(path, id.c_str(), label.c_str());
+}
+
+void RefreshMonitors() {
+    Monitors monitors;
+    if (!EnumDisplayMonitors(nullptr, nullptr, CollectMonitorOption,
+                             reinterpret_cast<LPARAM>(&monitors)))
+        return;
+    ResolveMonitorIds(monitors);
+    g_monitors = std::move(monitors);
+    PublishMonitorOptions();
+}
+
+LayoutState& LayoutsFor(HMONITOR monitor) {
+    if (g_settings.sharedLayout)
+        return g_defaultLayout;
+
+    auto [entry, added] = g_monitorLayouts.try_emplace(monitor);
+    auto& state = entry->second;
+    if (!added)
+        return state;
+
+    auto found = g_monitors.find(monitor);
+    if (found == g_monitors.end() || found->second.id.empty()) {
+        state = g_defaultLayout;
+        return state;
+    }
+    const auto& id = found->second.id;
+    const auto& oldId = found->second.pathId;
+    auto rule = g_settings.monitorLayouts.find(id);
+    if (rule == g_settings.monitorLayouts.end() && id != oldId)
+        rule = g_settings.monitorLayouts.find(oldId);
+    if (rule != g_settings.monitorLayouts.end())
+        state.layouts = ParseLayouts(rule->second);
+    if (state.layouts.empty())
+        state = g_defaultLayout;
+
+    state.storageKey = L"activeLayout." + id;
+    // A saved entry longer than every current spec cannot match.
+    size_t longest = 0;
+    for (const auto& layout : state.layouts)
+        longest = std::max(longest, layout.spec.size());
+    std::vector<wchar_t> saved(longest + 1);
+    bool haveSaved = Wh_GetStringValue(state.storageKey.c_str(), saved.data(),
+                                       saved.size());
+    if (haveSaved || (!oldId.empty() && id != oldId &&
+                      Wh_GetStringValue((L"activeLayout." + oldId).c_str(),
+                                        saved.data(), saved.size()))) {
+        for (size_t i = 0; i < state.layouts.size(); ++i) {
+            if (state.layouts[i].spec == saved.data()) {
+                state.active = (int)i;
+                // Carry forward the selection saved by 0.2.0.
+                if (!haveSaved)
+                    Wh_SetStringValue(state.storageKey.c_str(), saved.data());
+                break;
+            }
+        }
+    }
+    Wh_Log(L"%s layout: %s", found->second.label.c_str(), state.Current().name.c_str());
+    return state;
 }
 
 std::vector<RECT> ComputeZones(const Layout& layout, const RECT& workArea) {
@@ -658,6 +1011,7 @@ struct DragState {
     // The monitor the size baseline belongs to: a DPI change on another
     // monitor resizes the window without it being a resize.
     HMONITOR startMonitor = nullptr;
+    HMONITOR zoneMonitor = nullptr;
     RECT monitorRect = {};
     RECT workRect = {};
     std::vector<RECT> zones;
@@ -745,20 +1099,27 @@ void PlaceWindow(HWND hwnd, const RECT& zone) {
                      SWP_ASYNCWINDOWPOS);
 }
 
-void UpdateOverlay(POINT cursor) {
+// Also resolve the target on release: the pointer can cross a monitor boundary
+// between the last 30 ms timer tick and the drop.
+void UpdateDragTarget(POINT cursor, bool paint) {
     HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL);
-    if (!monitor)
+    MONITORINFOEXW info = {sizeof(info)};
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        g_drag.hot = -1;
+        g_drag.zoneMonitor = nullptr;
+        g_overlay.Hide();
         return;
-    MONITORINFO info = {sizeof(info)};
-    if (!GetMonitorInfoW(monitor, &info))
-        return;
+    }
 
     bool recomputed = false;
-    if (!EqualRect(&info.rcMonitor, &g_drag.monitorRect) ||
+    if (monitor != g_drag.zoneMonitor ||
+        !EqualRect(&info.rcMonitor, &g_drag.monitorRect) ||
         !EqualRect(&info.rcWork, &g_drag.workRect) || g_drag.zones.empty()) {
+        g_drag.zoneMonitor = monitor;
         g_drag.monitorRect = info.rcMonitor;
         g_drag.workRect = info.rcWork;
-        g_drag.zones = ComputeZones(ActiveLayout(), info.rcWork);
+        auto& state = LayoutsFor(monitor);
+        g_drag.zones = ComputeZones(state.Current(), info.rcWork);
         g_drag.hot = -1;
         recomputed = true;
     }
@@ -769,7 +1130,8 @@ void UpdateOverlay(POINT cursor) {
     if (hot == g_drag.hot && !recomputed)
         return;
     g_drag.hot = hot;
-    g_overlay.Show(g_drag.monitorRect, g_drag.zones, hot);
+    if (paint)
+        g_overlay.Show(g_drag.monitorRect, g_drag.zones, hot);
 }
 
 // Whether the zones are wanted right now. Read once per tick and again on the
@@ -857,7 +1219,7 @@ bool IsSnappable(HWND hwnd) {
 void OnMoveStart(HWND hwnd) {
     if (!g_settings.dragToZone)
         return;
-    if (g_layouts.empty())
+    if (g_defaultLayout.layouts.empty())
         return;
     if (!IsSnappable(hwnd))
         return;
@@ -880,7 +1242,11 @@ void OnMoveStart(HWND hwnd) {
 void OnMoveEnd(HWND hwnd) {
     if (!g_drag.active || hwnd != g_drag.hwnd)
         return;
-    EndDrag(WantsSnap());
+    POINT cursor;
+    bool snap = g_drag.moved && WantsSnap() && GetCursorPos(&cursor);
+    if (snap)
+        UpdateDragTarget(cursor, false);
+    EndDrag(snap);
 }
 
 void OnTick() {
@@ -939,7 +1305,7 @@ void OnTick() {
 
     POINT cursor;
     if (GetCursorPos(&cursor))
-        UpdateOverlay(cursor);
+        UpdateDragTarget(cursor, true);
 }
 
 void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG,
@@ -995,22 +1361,27 @@ void SnapForegroundWindow(int zoneIndex) {
     if (!hwnd || IsZoomed(hwnd) || IsExcluded(hwnd))
         return;
     HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info = {sizeof(info)};
+    MONITORINFOEXW info = {sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info))
         return;
-    std::vector<RECT> zones = ComputeZones(ActiveLayout(), info.rcWork);
+    auto& state = LayoutsFor(monitor);
+    std::vector<RECT> zones = ComputeZones(state.Current(), info.rcWork);
     if (zoneIndex < 0 || zoneIndex >= (int)zones.size())
         return;
     PlaceWindow(hwnd, zones[zoneIndex]);
 }
 
-void CycleLayout(int delta) {
-    if (g_layouts.size() < 2)
+void CycleLayout(HMONITOR monitor, int delta) {
+    if (!monitor)
         return;
-    int count = (int)g_layouts.size();
-    g_activeLayout = ((g_activeLayout + delta) % count + count) % count;
-    Wh_SetIntValue(L"activeLayout", g_activeLayout);
-    Wh_Log(L"active layout: %s", g_layouts[g_activeLayout].name.c_str());
+    auto& state = LayoutsFor(monitor);
+    if (state.layouts.size() < 2)
+        return;
+    state.Cycle(delta);
+    Wh_Log(L"active layout: %s", state.Current().name.c_str());
+    // Invalidate even if the work area stays the same during a drag.
+    if (g_settings.sharedLayout || g_drag.zoneMonitor == monitor)
+        g_drag.zoneMonitor = nullptr;
 }
 
 void InstallEventHook() {
@@ -1060,6 +1431,8 @@ void CreateDisplayWatcher() {
 void OnDisplayChange() {
     Wh_Log(L"display change: resetting");
     EndDrag(false);
+    g_monitorLayouts.clear();
+    RefreshMonitors();
     g_pendingHwnd = nullptr;
     // A layered window can stop painting after a mode change, and the hook can
     // stop delivering events: rebuild both instead of waiting for a restart.
@@ -1077,10 +1450,12 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             int id = (int)wParam;
             if (id >= 100 && id < 109) {
                 SnapForegroundWindow(id - 100);
-            } else if (id == 1) {
-                CycleLayout(-1);
-            } else if (id == 2) {
-                CycleLayout(1);
+            } else if (id == 1 || id == 2) {
+                POINT cursor;
+                if (GetCursorPos(&cursor)) {
+                    CycleLayout(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
+                                id == 1 ? -1 : 1);
+                }
             }
             return 0;
         }
@@ -1095,6 +1470,8 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // save can never free a vector while a drag is iterating it.
             LoadSettings();
             LoadLayouts();
+            PublishMonitorOptions();
+            g_drag.zoneMonitor = nullptr;
             RegisterHotkeys();
             return 0;
         case kMsgDisplayChange:
@@ -1120,6 +1497,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
     }
 
     CreateDisplayWatcher();
+    RefreshMonitors();
     InstallEventHook();
     RegisterHotkeys();
 

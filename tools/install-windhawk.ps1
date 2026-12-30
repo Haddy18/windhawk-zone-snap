@@ -1,8 +1,7 @@
 # Installs the mod into Windhawk without going through its UI.
 #
-# Windhawk has no CLI for installing mods, but it keeps everything it needs on
-# disk and in the registry; this writes exactly the pieces its UI writes when it
-# compiles a local mod (ModsSource + DLL + HKLM key).
+# For a normal local install use the Windhawk 2.0 CLI as shown in README.md.
+# This helper installs a prebuilt DLL, its source and registry settings.
 #
 # Needs administrator (ProgramData and HKLM). Launch it elevated with:
 #
@@ -13,7 +12,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$DllPath,
     [string]$ModId = 'zone-snap',
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.2',
     [string]$Include = 'windhawk.exe',
     # The source Windhawk shows in its editor defaults to the repository's file.
     [string]$SourcePath = '',
