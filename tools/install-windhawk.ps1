@@ -1,8 +1,7 @@
 # Installs the mod into Windhawk without going through its UI.
 #
-# Windhawk has no CLI for installing mods, but it keeps everything it needs on
-# disk and in the registry; this writes exactly the pieces its UI writes when it
-# compiles a local mod (ModsSource + DLL + HKLM key).
+# For a normal local install use the Windhawk 2.0 CLI as shown in README.md.
+# This helper installs a prebuilt DLL, its source and registry settings.
 #
 # Needs administrator (ProgramData and HKLM). Launch it elevated with:
 #

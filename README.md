@@ -14,8 +14,8 @@ drag · overlay with the zones · drop · window in place
 
 ## Install
 
-Once it is in the Windhawk catalogue, install it from Windhawk like any other
-mod. Until then:
+To use this version with independent monitor layouts, disable any other
+copy of Zone Snap first so that only one copy handles the drag and hotkeys.
 
 1. Windhawk → **Create a new mod**.
 2. Paste the whole of `zone-snap.wh.cpp` (metadata, readme and settings blocks
@@ -24,30 +24,15 @@ mod. Until then:
 
 Windhawk starts a process for the mod; nothing else to restart.
 
-Requires Windhawk 1.7.3 or later on Windows 11 x64.
+Requires Windhawk 2.0 or later on Windows 11 x64.
 
-### Offline install (no UI)
+### Local install (no UI)
 
-Windhawk has no CLI for installing mods, but it keeps everything in
-`C:\ProgramData\Windhawk` plus `HKLM\SOFTWARE\Windhawk`. `tools\install-windhawk.ps1`
-reproduces the four things its UI writes (source, DLL, registry key, default
-settings) and restarts Windhawk. It needs elevation, so run it from an elevated
-shell or let it prompt:
+Run the Windhawk CLI from the repository directory in an elevated PowerShell window.
 
 ```powershell
-# build with Windhawk's clang and put the DLL in ProgramData
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
-Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass',
-  '-File',"$PWD\tools\install-windhawk.ps1",'-DllPath',"$PWD\build\local@zone-snap_0.1.0_1.dll"
-
-# and to remove it
-Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass',
-  '-File',"$PWD\tools\uninstall-windhawk.ps1"
+& "$env:ProgramFiles\Windhawk\windhawk-cli.exe" mod install --strict --file .\zone-snap.wh.cpp
 ```
-
-Compiling inside Windhawk is still the normal path: the UI recompiles the mod
-whenever you press **Compile**, and that build replaces the one installed this
-way.
 
 ## Layouts
 
@@ -70,6 +55,52 @@ hotkeys use. Default:
 [2x2] grid:2x2; [TwoColumns] cols:50,50; [Three] cols:33,34,33
 ```
 
+## Multiple monitors
+
+Move the pointer to a screen and press `Ctrl+Alt+Left` or `Ctrl+Alt+Right`
+to cycle that screen's layout. Each monitor starts with the default list
+and remembers its own selection. A window dragged between screens uses the
+zones on the screen under the pointer when you release it.
+
+For different choices on different screens, open **Settings → Monitor
+layouts**. Add one entry for each screen that needs a different list.
+For example:
+
+| Monitor | Layouts for this monitor | Result |
+| --- | --- | --- |
+| Left | `cols:2` | Always two columns |
+| Center | `[Code] cols:70,30; [Review] cols:2` | Cycle between two splits |
+| Right | `rows:2` | Always two rows |
+
+Enable the mod and choose a connected display by its model,
+the last four characters of its serial number and its resolution. The picker
+marks the primary display. Moving a screen in Windows keeps its layout.
+
+Zone Snap uses the manufacturer and full text serial from the monitor's
+EDID to recognize a screen across port changes and Windows renumbering.
+If the serial is missing or has been seen on two screens at once, Zone Snap
+uses the Windows device interface path, which can change with the port.
+If Windows supplies neither, layout changes last only until the display
+configuration or settings change. Windows display numbers are never saved
+or matched. Identical labels get a short tag to tell them apart.
+
+**Disconnected screens.** Monitors with a saved rule stay in the picker
+with a **Disconnected** label. You can still edit their layouts. When the
+screen reconnects, the same entry shows its current resolution and primary
+status. Removing a rule removes its disconnected entry. Screens without
+rules keep their saved layout selection but only appear while connected.
+
+Rules saved by device path still match their original paths. Reselect a
+monitor in the picker to save a rule by serial. When a monitor's layout
+is first used, Zone Snap checks for a saved selection on its current path.
+
+A list with no valid layouts falls back to **Layouts**. Reordering a list preserves a saved
+selection if its full entry still matches.
+
+**Share one layout across monitors** restores the original behavior. It
+ignores monitor-specific lists and keeps their selections for the next
+time you turn sharing off.
+
 ## Hotkeys
 
 Enabled by the `hotkeys` setting, registered by the mod's own process so they
@@ -78,15 +109,17 @@ NumLock on: a global `Ctrl+Alt+<top-row digit>` would steal AltGr+digit from
 every app on the layouts where AltGr arrives as Ctrl+Alt (German, French,
 Polish, …).
 
-- `Ctrl+Alt+Numpad 1` … `9` — move the focused window into zone 1…9.
-- `Ctrl+Alt+Left` / `Ctrl+Alt+Right` — previous / next layout. The choice is
-  stored per user and survives restarts.
+- `Ctrl+Alt+Numpad 1` … `9` — move the focused window into zone 1…9 on its own monitor.
+- `Ctrl+Alt+Left` / `Ctrl+Alt+Right` — previous / next layout on the monitor
+  under the pointer. Selections survive restarts.
 
 ## Settings
 
 | Setting | Meaning |
 | --- | --- |
 | `layouts` | the layout list above |
+| `sharedLayout` | use a single layout across screens (off by default) |
+| `monitorLayouts` | optional monitor and layout list pairs |
 | `gap` | pixels between neighbouring zones |
 | `outerGap` | pixels between the zones and the monitor work area |
 | `opacity` | overlay transparency, 0–100 |
@@ -103,10 +136,6 @@ The `activation` setting is there because the zones cover the whole work area:
 with `hold-shift`, a drag moves the window normally and the zones appear only
 while you hold Shift, so you can still park a window anywhere. Shift is checked
 on every tick, so pressing or releasing it mid-drag works both ways.
-
-The overlay, the drag detection and the placement are evaluated on the monitor
-the cursor is on: the same active layout is applied to every monitor's work
-area.
 
 ## Similar mods
 
@@ -127,8 +156,6 @@ area.
 
 - No visual layout editor: layouts are text, including custom *canvas* layouts.
 - No spanning one window across two or more zones.
-- One active layout for all monitors (FancyZones remembers a layout per
-  monitor).
 - No "restore the original size" when dragging a window out of its zone.
 - Resizing a window is ignored (only moving is zoned); a window that Windows
   itself maximises mid-drag (top edge) cancels the overlay instead of snapping.
@@ -143,21 +170,22 @@ needed to get "drag here, land here" working reliably.
 ## Development
 
 ```powershell
-# Compile the mod with MSVC (no Windhawk UI) to check syntax
+# Compile the mod with Windhawk's clang to check syntax
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\syntax-check.ps1
 
-# Compile and run the layout and zone geometry test
+# Test layout parsing, zone geometry, monitor identity and saved selections
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-tests.ps1
+
+# Show the detected models and whether each screen uses a serial or device path
+.\build\zone-math-test.exe --monitors
 
 # Build the real DLL (Windhawk's clang + windhawk.lib) to install it
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
 ```
 
-Both scripts need Visual Studio Build Tools with C++ and Windhawk installed:
-they borrow `windhawk_api.h` from Windhawk's own compiler directory and compile
-the real mod source with `WH_EDITING`, which is the mode in which the `Wh_*`
-API becomes inline stubs. `tests\zone-math.test.cpp` includes `zone-snap.wh.cpp`
-directly, so it exercises the same parser and geometry the mod runs.
+The scripts use Windhawk's own compiler and headers. The tests include
+`zone-snap.wh.cpp` directly and simulate settings and local storage in
+memory. They leave the installed mod and its settings alone.
 
 ### How it works
 
