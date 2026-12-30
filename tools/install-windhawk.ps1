@@ -12,7 +12,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$DllPath,
     [string]$ModId = 'zone-snap',
-    [string]$Version = '0.2.2',
+    [string]$Version = '0.1.0',
     [string]$Include = 'windhawk.exe',
     # The source Windhawk shows in its editor defaults to the repository's file.
     [string]$SourcePath = '',

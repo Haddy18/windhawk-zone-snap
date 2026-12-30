@@ -4,7 +4,7 @@
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-dll.ps1
 
 param(
-    [string]$OutName = 'local@zone-snap_0.2.2_1.dll'
+    [string]$OutName = 'local@zone-snap_0.1.0_1.dll'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,7 +43,7 @@ $outPath = & $fwd $out
     '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
     '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
     '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD',
-    '-DWH_MOD_ID=L\"zone-snap\"', '-DWH_MOD_VERSION=L\"0.2.2\"',
+    '-DWH_MOD_ID=L\"zone-snap\"', '-DWH_MOD_VERSION=L\"0.1.0\"',
     "-I`"$includeDir`"", '-include', 'windhawk_api.h',
     '-Wno-pragma-pack', '-O2',
     '-shared', "-o`"$outPath`"", "`"$srcPath`"",

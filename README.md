@@ -90,7 +90,7 @@ screen reconnects, the same entry shows its current resolution and primary
 status. Removing a rule removes its disconnected entry. Screens without
 rules keep their saved layout selection but only appear while connected.
 
-Existing 0.2.0 rules still match their original device paths. Reselect a
+Rules saved by device path still match their original paths. Reselect a
 monitor in the picker to save a rule by serial. When a monitor's layout
 is first used, Zone Snap checks for a saved selection on its current path.
 

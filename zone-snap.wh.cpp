@@ -2,7 +2,7 @@
 // @id              zone-snap
 // @name            Zone Snap
 // @description     Drag windows into zones, with independent layouts for each monitor.
-// @version         0.2.2
+// @version         0.1.2
 // @author          Haddy18
 // @github          https://github.com/Haddy18
 // @license         MIT
@@ -745,7 +745,7 @@ LayoutState& LayoutsFor(HMONITOR monitor) {
         for (size_t i = 0; i < state.layouts.size(); ++i) {
             if (state.layouts[i].spec == saved.data()) {
                 state.active = (int)i;
-                // Carry forward the selection saved by 0.2.0.
+                // Carry forward a selection saved by device path.
                 if (!haveSaved)
                     Wh_SetStringValue(state.storageKey.c_str(), saved.data());
                 break;

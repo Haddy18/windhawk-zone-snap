@@ -284,7 +284,7 @@ void TestMonitorIdentity() {
     Check(LayoutsFor((HMONITOR)1).Current().spec == L"rows:2" &&
               savedLayouts[L"activeLayout." + a.id] == L"rows:2" &&
               LayoutsFor((HMONITOR)2).Current().spec == L"grid:2x2",
-          "0.2.0 selections migrate and interface-path rules still match");
+          "path-based selections migrate and interface-path rules still match");
     g_monitors = {{(HMONITOR)2, {replugged.id, L"path-c", L"Right"}},
                   {(HMONITOR)1, {b.id, L"__?_path-b", L"Left"}}};
     ResolveMonitorIds(g_monitors);
